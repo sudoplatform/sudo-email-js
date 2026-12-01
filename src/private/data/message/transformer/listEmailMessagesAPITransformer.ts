@@ -54,6 +54,7 @@ export class ListEmailMessagesAPITransformer {
         encryptionStatus: entity.encryptionStatus,
         date: entity.date,
         emailAliasId: entity.emailAliasId,
+        unsubscribe: entity.unsubscribe,
       }))
     const failed = entities
       .filter((entity) => entity.status.type === 'Failed')

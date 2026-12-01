@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Owner } from '@sudoplatform/sudo-common'
+import { Owner, ParsedUnsubscribe } from '@sudoplatform/sudo-common'
 import { EncryptionStatus } from './encryptionStatus'
 
 /**
@@ -40,6 +40,9 @@ import { EncryptionStatus } from './encryptionStatus'
  * entitlements.
  * @property {Date} sentAt Date when the email message was sent.
  * @property {Date} receivedAt Date when the email message was received.
+ * @property {string} emailAliasId The unique identifier of the Email Alias that was used to send or receive the message, if any
+ * @property {ParsedUnsubscribe} unsubscribe Headers that can be used to unsubscribe from a message list, if availble
+ * @property {EncryptionStatus} encryptionStatus UNENCRYPTED if message is an out-network, non-E2EE message. ENCRYPTED if the message is an in-network, E2EE message.
  */
 export interface EmailMessage
   extends EmailMessageProps,
@@ -76,6 +79,7 @@ export interface SealedEmailMessageProps {
   subject?: string
   sentAt?: Date
   receivedAt?: Date
+  unsubscribe?: ParsedUnsubscribe
   hasAttachments: boolean
   encryptionStatus: EncryptionStatus
 }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ParsedUnsubscribe } from '@sudoplatform/sudo-common'
 import { EncryptionStatus } from '../../../../public'
 import { Direction, State } from '../../../../public/typings/emailMessage'
 import { EmailAddressEntity } from '../account/emailAddressEntity'
@@ -71,4 +72,5 @@ export interface EmailMessageEntity {
   encryptionStatus: EncryptionStatus
   date?: Date
   emailAliasId?: string
+  unsubscribe?: ParsedUnsubscribe
 }

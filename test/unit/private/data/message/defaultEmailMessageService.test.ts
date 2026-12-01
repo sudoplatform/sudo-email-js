@@ -84,14 +84,49 @@ import { EmailMessageBodyCache } from '../../../../../src/private/domain/entitie
 
 const identityServiceConfig = DraftEmailMessageDataFactory.identityServiceConfig
 
-const unsealedHeaderDetailsHasAttachmentsUnsetString =
-  '{"bcc":[],"to":[{"emailAddress":"testie@unittest.org"}],"from":[{"emailAddress":"testie@unittest.org"}],"cc":[],"replyTo":[],"subject":"testSubject","date":"1970-01-01T00:00:00.002Z"}'
-const unsealedHeaderDetailsHasAttachmentsTrueString =
-  '{"bcc":[],"to":[{"emailAddress":"testie@unittest.org"}],"from":[{"emailAddress":"testie@unittest.org"}],"cc":[],"replyTo":[],"subject":"testSubject","date":"1970-01-01T00:00:00.002Z","hasAttachments":true}'
-const unsealedHeaderDetailsString =
-  '{"bcc":[],"to":[{"emailAddress":"testie@unittest.org"}],"from":[{"emailAddress":"testie@unittest.org"}],"cc":[],"replyTo":[],"subject":"testSubject","date":"1970-01-01T00:00:00.002Z","hasAttachments":false}'
-const unsealedHeaderDetailsNoDateString =
-  '{"bcc":[],"to":[{"emailAddress":"testie@unittest.org"}],"from":[{"emailAddress":"testie@unittest.org"}],"cc":[],"replyTo":[],"subject":"testSubject","hasAttachments":false}'
+const mockOneclickUnsub = 'https://example.com/oneclick'
+const mockMailtoUnsub = 'mailto:unsub@example.com'
+const mockLandingPageUnsub = 'https://example.com/landing'
+interface HeaderOptions {
+  // Use null to explicitly exclude key
+  hasAttachments?: boolean | null
+  includeDate?: boolean
+  includeOneClickUrlUnsub?: boolean
+  includeMailToUnsub?: boolean
+  includeLandingPageUrlUnsub?: boolean
+}
+const unsealedHeaderDetailsString = ({
+  hasAttachments = false,
+  includeDate = true,
+  includeLandingPageUrlUnsub: includeLandingPageUnsub = false,
+  includeMailToUnsub = false,
+  includeOneClickUrlUnsub: includeOneClickUnsub = false,
+}: HeaderOptions) => {
+  const obj: any = {
+    bcc: [],
+    to: [{ emailAddress: 'testie@unittest.org' }],
+    from: [{ emailAddress: 'testie@unittest.org' }],
+    cc: [],
+    replyTo: [],
+    subject: 'testSubject',
+  }
+  if (hasAttachments !== null) {
+    obj.hasAttachments = hasAttachments
+  }
+  if (includeDate) {
+    obj.date = '1970-01-01T00:00:00.002Z'
+  }
+  if (includeLandingPageUnsub) {
+    obj.landingPageUrl = mockLandingPageUnsub
+  }
+  if (includeMailToUnsub) {
+    obj.mailto = mockMailtoUnsub
+  }
+  if (includeOneClickUnsub) {
+    obj.oneClickUrl = mockOneclickUnsub
+  }
+  return JSON.stringify(obj)
+}
 
 vi.mock('../../../../../src/private/data/common/subscriptionManager')
 const ViMockSubscriptionManager = SubscriptionManager as MockedClass<
@@ -641,7 +676,8 @@ describe('DefaultEmailMessageService Test Suite', () => {
   describe('getMessages', () => {
     beforeEach(() => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(
-        unsealedHeaderDetailsString,
+        // unsealedHeaderDetailsString,
+        unsealedHeaderDetailsString({}),
       )
     })
 
@@ -660,10 +696,10 @@ describe('DefaultEmailMessageService Test Suite', () => {
     })
 
     it.each`
-      json                                              | name       | expected
-      ${unsealedHeaderDetailsHasAttachmentsTrueString}  | ${'true'}  | ${true}
-      ${unsealedHeaderDetailsString}                    | ${'false'} | ${false}
-      ${unsealedHeaderDetailsHasAttachmentsUnsetString} | ${'unset'} | ${false}
+      json                                                     | name       | expected
+      ${unsealedHeaderDetailsString({ hasAttachments: true })} | ${'true'}  | ${true}
+      ${unsealedHeaderDetailsString({})}                       | ${'false'} | ${false}
+      ${unsealedHeaderDetailsString({ hasAttachments: null })} | ${'unset'} | ${false}
     `(
       'unseals correctly when hasAttachments is $name',
       async ({ json, expected }) => {
@@ -686,9 +722,9 @@ describe('DefaultEmailMessageService Test Suite', () => {
     )
 
     it.each`
-      json                                 | name       | expected
-      ${unsealedHeaderDetailsString}       | ${'set'}   | ${new Date(2.0)}
-      ${unsealedHeaderDetailsNoDateString} | ${'unset'} | ${undefined}
+      json                                                   | name       | expected
+      ${unsealedHeaderDetailsString({})}                     | ${'set'}   | ${new Date(2.0)}
+      ${unsealedHeaderDetailsString({ includeDate: false })} | ${'unset'} | ${undefined}
     `('unseals correctly when date is $name', async ({ json, expected }) => {
       when(mockAppSync.getEmailMessage(anything())).thenResolve(
         GraphQLDataFactory.sealedEmailMessage,
@@ -706,6 +742,32 @@ describe('DefaultEmailMessageService Test Suite', () => {
         date: expected,
       })
     })
+
+    it.each`
+      json                                                                 | name                | expected
+      ${unsealedHeaderDetailsString({ includeLandingPageUrlUnsub: true })} | ${'landingPageUrl'} | ${mockLandingPageUnsub}
+      ${unsealedHeaderDetailsString({ includeMailToUnsub: true })}         | ${'mailto'}         | ${mockMailtoUnsub}
+      ${unsealedHeaderDetailsString({ includeOneClickUrlUnsub: true })}    | ${'oneClickUrl'}    | ${mockOneclickUnsub}
+    `(
+      'unseals correctly when $name unsubscribe header is set',
+      async ({ json, name, expected }) => {
+        when(mockAppSync.getEmailMessage(anything())).thenResolve(
+          GraphQLDataFactory.sealedEmailMessage,
+        )
+        when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(json)
+        const id = v4()
+        const result = await instanceUnderTest.getMessage({
+          id,
+        })
+        verify(mockAppSync.getEmailMessage(anything())).once()
+        const [idArg] = capture(mockAppSync.getEmailMessage).first()
+        expect(idArg).toStrictEqual<typeof idArg>(id)
+        expect(result).toEqual({
+          ...EntityDataFactory.emailMessage,
+          [name]: expected,
+        })
+      },
+    )
 
     it('calls appsync correctly with undefined result', async () => {
       when(mockAppSync.getEmailMessage(anything())).thenResolve(undefined)
@@ -736,7 +798,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
   describe('listMessages', () => {
     beforeEach(() => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(
-        unsealedHeaderDetailsString,
+        unsealedHeaderDetailsString({}),
       )
     })
 
@@ -767,10 +829,10 @@ describe('DefaultEmailMessageService Test Suite', () => {
     })
 
     it.each`
-      json                                              | name       | expected
-      ${unsealedHeaderDetailsHasAttachmentsTrueString}  | ${'true'}  | ${true}
-      ${unsealedHeaderDetailsString}                    | ${'false'} | ${false}
-      ${unsealedHeaderDetailsHasAttachmentsUnsetString} | ${'unset'} | ${false}
+      json                                                     | name       | expected
+      ${unsealedHeaderDetailsString({ hasAttachments: true })} | ${'true'}  | ${true}
+      ${unsealedHeaderDetailsString({})}                       | ${'false'} | ${false}
+      ${unsealedHeaderDetailsString({ hasAttachments: null })} | ${'unset'} | ${false}
     `(
       'unseals correctly when hasAttachments is $name',
       async ({ json, expected }) => {
@@ -807,9 +869,9 @@ describe('DefaultEmailMessageService Test Suite', () => {
     )
 
     it.each`
-      json                                 | name       | expected
-      ${unsealedHeaderDetailsString}       | ${'set'}   | ${new Date(2.0)}
-      ${unsealedHeaderDetailsNoDateString} | ${'unset'} | ${undefined}
+      json                                                   | name       | expected
+      ${unsealedHeaderDetailsString({})}                     | ${'set'}   | ${new Date(2.0)}
+      ${unsealedHeaderDetailsString({ includeDate: false })} | ${'unset'} | ${undefined}
     `('unseals correctly when date is $name', async ({ json, expected }) => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(json)
       when(
@@ -841,6 +903,46 @@ describe('DefaultEmailMessageService Test Suite', () => {
         nextToken: undefined,
       })
     })
+
+    it.each`
+      json                                                                 | name                | expected
+      ${unsealedHeaderDetailsString({ includeLandingPageUrlUnsub: true })} | ${'landingPageUrl'} | ${mockLandingPageUnsub}
+      ${unsealedHeaderDetailsString({ includeMailToUnsub: true })}         | ${'mailto'}         | ${mockMailtoUnsub}
+      ${unsealedHeaderDetailsString({ includeOneClickUrlUnsub: true })}    | ${'oneClickUrl'}    | ${mockOneclickUnsub}
+    `(
+      'unseals correctly when $name unsubscribe header is set',
+      async ({ json, name, expected }) => {
+        when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(json)
+        when(
+          mockAppSync.listEmailMessages(
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+          ),
+        ).thenResolve(GraphQLDataFactory.emailMessageConnection)
+        const result = await instanceUnderTest.listMessages({})
+        verify(
+          mockAppSync.listEmailMessages(
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+          ),
+        ).once()
+        expect(result).toStrictEqual({
+          emailMessages: [
+            {
+              ...EntityDataFactory.emailMessage,
+              [name]: expected,
+            },
+          ],
+          nextToken: undefined,
+        })
+      },
+    )
 
     it('returns transformed result', async () => {
       when(
@@ -1012,7 +1114,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
   describe('listMessagesForEmailAddressId', () => {
     beforeEach(() => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(
-        unsealedHeaderDetailsString,
+        unsealedHeaderDetailsString({}),
       )
     })
 
@@ -1052,10 +1154,10 @@ describe('DefaultEmailMessageService Test Suite', () => {
     })
 
     it.each`
-      json                                              | name       | expected
-      ${unsealedHeaderDetailsHasAttachmentsTrueString}  | ${'true'}  | ${true}
-      ${unsealedHeaderDetailsString}                    | ${'false'} | ${false}
-      ${unsealedHeaderDetailsHasAttachmentsUnsetString} | ${'unset'} | ${false}
+      json                                                     | name       | expected
+      ${unsealedHeaderDetailsString({ hasAttachments: true })} | ${'true'}  | ${true}
+      ${unsealedHeaderDetailsString({})}                       | ${'false'} | ${false}
+      ${unsealedHeaderDetailsString({ hasAttachments: null })} | ${'unset'} | ${false}
     `(
       'unseals correctly when hasAttachments is $name',
       async ({ json, expected }) => {
@@ -1101,9 +1203,9 @@ describe('DefaultEmailMessageService Test Suite', () => {
     )
 
     it.each`
-      json                                 | name       | expected
-      ${unsealedHeaderDetailsString}       | ${'set'}   | ${new Date(2.0)}
-      ${unsealedHeaderDetailsNoDateString} | ${'unset'} | ${undefined}
+      json                                                   | name       | expected
+      ${unsealedHeaderDetailsString({})}                     | ${'set'}   | ${new Date(2.0)}
+      ${unsealedHeaderDetailsString({ includeDate: false })} | ${'unset'} | ${undefined}
     `('unseals correctly when date is $name', async ({ json, expected }) => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(json)
       when(
@@ -1144,6 +1246,55 @@ describe('DefaultEmailMessageService Test Suite', () => {
         nextToken: undefined,
       })
     })
+
+    it.each`
+      json                                                                 | name                | expected
+      ${unsealedHeaderDetailsString({ includeLandingPageUrlUnsub: true })} | ${'landingPageUrl'} | ${mockLandingPageUnsub}
+      ${unsealedHeaderDetailsString({ includeMailToUnsub: true })}         | ${'mailto'}         | ${mockMailtoUnsub}
+      ${unsealedHeaderDetailsString({ includeOneClickUrlUnsub: true })}    | ${'oneClickUrl'}    | ${mockOneclickUnsub}
+    `(
+      'unseals correctly when $name unsubscribe header is set',
+      async ({ json, name, expected }) => {
+        when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(json)
+        when(
+          mockAppSync.listEmailMessagesForEmailAddressId(
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+          ),
+        ).thenResolve(GraphQLDataFactory.emailMessageConnection)
+        const emailAddressId = v4()
+        const result = await instanceUnderTest.listMessagesForEmailAddressId({
+          emailAddressId,
+        })
+        verify(
+          mockAppSync.listEmailMessagesForEmailAddressId(
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+          ),
+        ).once()
+        const [inputArg] = capture(
+          mockAppSync.listEmailMessagesForEmailAddressId,
+        ).first()
+        expect(inputArg).toStrictEqual<typeof inputArg>(emailAddressId)
+        expect(result).toStrictEqual({
+          emailMessages: [
+            {
+              ...EntityDataFactory.emailMessage,
+              [name]: expected,
+            },
+          ],
+          nextToken: undefined,
+        })
+      },
+    )
 
     it('returns transformed result', async () => {
       when(
@@ -1354,7 +1505,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
   describe('listMessagesForEmailFolderId', () => {
     beforeEach(() => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(
-        unsealedHeaderDetailsString,
+        unsealedHeaderDetailsString({}),
       )
     })
 
@@ -1396,10 +1547,10 @@ describe('DefaultEmailMessageService Test Suite', () => {
     })
 
     it.each`
-      json                                              | name       | expected
-      ${unsealedHeaderDetailsHasAttachmentsTrueString}  | ${'true'}  | ${true}
-      ${unsealedHeaderDetailsString}                    | ${'false'} | ${false}
-      ${unsealedHeaderDetailsHasAttachmentsUnsetString} | ${'unset'} | ${false}
+      json                                                     | name       | expected
+      ${unsealedHeaderDetailsString({ hasAttachments: true })} | ${'true'}  | ${true}
+      ${unsealedHeaderDetailsString({})}                       | ${'false'} | ${false}
+      ${unsealedHeaderDetailsString({ hasAttachments: null })} | ${'unset'} | ${false}
     `(
       'unseals correctly when hasAttachments is $name',
       async ({ json, expected }) => {
@@ -1447,9 +1598,9 @@ describe('DefaultEmailMessageService Test Suite', () => {
     )
 
     it.each`
-      json                                 | name       | expected
-      ${unsealedHeaderDetailsString}       | ${'set'}   | ${new Date(2.0)}
-      ${unsealedHeaderDetailsNoDateString} | ${'unset'} | ${undefined}
+      json                                                   | name       | expected
+      ${unsealedHeaderDetailsString({})}                     | ${'set'}   | ${new Date(2.0)}
+      ${unsealedHeaderDetailsString({ includeDate: false })} | ${'unset'} | ${undefined}
     `('unseals correctly when date is $name', async ({ json, expected }) => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(json)
       when(
@@ -1492,6 +1643,57 @@ describe('DefaultEmailMessageService Test Suite', () => {
         nextToken: undefined,
       })
     })
+
+    it.each`
+      json                                                                 | name                | expected
+      ${unsealedHeaderDetailsString({ includeLandingPageUrlUnsub: true })} | ${'landingPageUrl'} | ${mockLandingPageUnsub}
+      ${unsealedHeaderDetailsString({ includeMailToUnsub: true })}         | ${'mailto'}         | ${mockMailtoUnsub}
+      ${unsealedHeaderDetailsString({ includeOneClickUrlUnsub: true })}    | ${'oneClickUrl'}    | ${mockOneclickUnsub}
+    `(
+      'unseals correctly when $name unsubscribe header is set',
+      async ({ json, name, expected }) => {
+        when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(json)
+        when(
+          mockAppSync.listEmailMessagesForEmailFolderId(
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+          ),
+        ).thenResolve(GraphQLDataFactory.emailMessageConnection)
+        const folderId = v4()
+        const result = await instanceUnderTest.listMessagesForEmailFolderId({
+          folderId,
+        })
+        verify(
+          mockAppSync.listEmailMessagesForEmailFolderId(
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+            anything(),
+          ),
+        ).once()
+        const [inputArg] = capture(
+          mockAppSync.listEmailMessagesForEmailFolderId,
+        ).first()
+        expect(inputArg).toStrictEqual<typeof inputArg>(folderId)
+        expect(result).toStrictEqual({
+          emailMessages: [
+            {
+              ...EntityDataFactory.emailMessage,
+              [name]: expected,
+            },
+          ],
+          nextToken: undefined,
+        })
+      },
+    )
 
     it('returns transformed result', async () => {
       when(
@@ -3039,7 +3241,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
   describe('unsealEmailMessage', () => {
     it('should unseal and decode a well formed message with valid sealed data', async () => {
       when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(
-        unsealedHeaderDetailsString,
+        unsealedHeaderDetailsString({}),
       )
       const sealed = EntityDataFactory.sealedEmailMessage
 

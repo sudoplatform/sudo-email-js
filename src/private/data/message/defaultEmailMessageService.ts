@@ -119,6 +119,11 @@ const EmailAddressEntityCodec = t.intersection(
   [t.type({ emailAddress: t.string }), t.partial({ displayName: t.string })],
   'EmailAddressEntity',
 )
+const EmailUnsubscribeHeadersCodec = t.partial({
+  oneClickUrl: t.string,
+  landingPageUrl: t.string,
+  mailto: t.string,
+})
 const EmailHeaderDetailsCodec = t.intersection(
   [
     t.type({
@@ -140,6 +145,7 @@ const EmailHeaderDetailsCodec = t.intersection(
       date: DateFromISOString,
       inReplyTo: t.string,
       references: t.array(t.string),
+      unsubscribe: EmailUnsubscribeHeadersCodec,
     }),
   ],
   'EmailHeaderDetails',

@@ -4,11 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { v4 } from 'uuid'
 import {
   EmailAddressDetail,
   EmailAttachment,
   SendEmailMessageInput,
 } from '../../../src'
+import { SendEmailMessageResult } from '../../../src/gen/graphqlTypes'
+import { S3Client } from '../../../src/private/data/common/s3Client'
+import { ApiClient } from '../../../src/private/data/common/apiClient'
 
 export type SendMessageInputSansSenderId = Omit<
   SendEmailMessageInput,
@@ -139,4 +143,21 @@ export function extractOtp(body: string | false): string {
   }
 
   return ''
+}
+
+export async function sendRawEmailMessage(
+  senderEmailAddressId: string,
+  rfc822: string,
+  identityId: string,
+  bucket: string,
+  region: string,
+  s3Client: S3Client,
+  apiClient: ApiClient,
+): Promise<SendEmailMessageResult> {
+  const key = `${identityId}/email/${senderEmailAddressId}/${v4()}`
+  await s3Client.upload({ bucket, region, key, body: rfc822 })
+  return apiClient.sendEmailMessage({
+    emailAddressId: senderEmailAddressId,
+    message: { bucket, key, region },
+  })
 }

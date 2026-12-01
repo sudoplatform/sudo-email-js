@@ -38,6 +38,8 @@ import {
 } from '../util/provisionEmailAddress'
 import { provisionEmailAlias } from '../util/provisionEmailAlias'
 import { readAllPages } from '../util/paginator'
+import { sendRawEmailMessage } from '../util/emailMessage'
+import { getEmailServiceConfig } from '../../../src/private/data/common/config'
 
 describe('SudoEmailClient ListEmailMessages Test Suite', () => {
   const log = new DefaultLogger('SudoEmailClientIntegrationTests')
@@ -55,6 +57,8 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
   let messageDetails: EmailMessageDetails
   const totalMessagesSent = 2
   let sendResult: SendEmailMessageResult | undefined
+  const oneClickUrlUnsub = `https://example.com/u?id=123abc`
+  const mailtoUnsub = 'mailto:unsub@example.com'
 
   let beforeEachComplete = false
 
@@ -70,6 +74,7 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
       userClient = result.userClient
       sudo = result.sudo
       sudoOwnershipProofToken = result.ownershipProofToken
+      const emailServiceConfig = getEmailServiceConfig()
       senderAddress = await provisionEmailAddress(
         sudoOwnershipProofToken,
         instanceUnderTest,
@@ -96,20 +101,45 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
           encryptionStatus: EncryptionStatus.ENCRYPTED,
         }
 
-        sendResult = await instanceUnderTest.sendEmailMessage({
-          senderEmailAddressId: senderAddress.id,
-          emailMessageHeader: {
-            from: messageDetails.from[0],
-            to: messageDetails.to ?? [],
-            cc: messageDetails.cc ?? [],
-            bcc: messageDetails.bcc ?? [],
-            replyTo: messageDetails.replyTo ?? [],
-            subject: messageDetails.subject ?? '',
-          },
-          body: messageDetails.body ?? 'Hello, World',
-          attachments: messageDetails.attachments ?? [],
-          inlineAttachments: messageDetails.inlineAttachments ?? [],
-        })
+        if (i % 2 === 0) {
+          sendResult = await instanceUnderTest.sendEmailMessage({
+            senderEmailAddressId: senderAddress.id,
+            emailMessageHeader: {
+              from: messageDetails.from[0],
+              to: messageDetails.to ?? [],
+              cc: messageDetails.cc ?? [],
+              bcc: messageDetails.bcc ?? [],
+              replyTo: messageDetails.replyTo ?? [],
+              subject: messageDetails.subject ?? '',
+            },
+            body: messageDetails.body ?? 'Hello, World',
+            attachments: messageDetails.attachments ?? [],
+            inlineAttachments: messageDetails.inlineAttachments ?? [],
+          })
+        } else {
+          messageDetails.subject = `Unsubscribable ${subjectRandomizer}`
+          const rfc822 = [
+            `From: ${messageDetails.from[0].emailAddress}`,
+            `To: ${messageDetails.to![0].emailAddress}`,
+            `Subject: ${messageDetails.subject}`,
+            `Date: ${new Date().toUTCString()}`,
+            `List-Unsubscribe: <${mailtoUnsub}>, <${oneClickUrlUnsub}>`,
+            'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+            'MIME-Version: 1.0',
+            'Content-Type: text/plain; charset=utf-8',
+            '',
+            messageDetails.body,
+          ].join('\r\n')
+          await sendRawEmailMessage(
+            senderAddress.id,
+            rfc822,
+            senderAddress.identityId,
+            emailServiceConfig.transientBucket,
+            emailServiceConfig.region,
+            result.s3Client,
+            result.apiClient,
+          )
+        }
       }
 
       const folder = await getFolderByName({
@@ -190,7 +220,9 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
           expect(inbound[0].hasAttachments).toEqual(false)
           expect(inbound[0].size).toBeGreaterThan(0)
           expect(inbound[0].encryptionStatus).toEqual(
-            EncryptionStatus.ENCRYPTED,
+            inbound[0].subject?.includes('Unsubscribable')
+              ? EncryptionStatus.UNENCRYPTED
+              : EncryptionStatus.ENCRYPTED,
           )
         },
         10000,
@@ -219,6 +251,26 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
         10000,
         1000,
       )
+    })
+
+    it('should return unsubscribe headers when available', async () => {
+      expectSetupComplete()
+
+      await waitForExpect(async () => {
+        const listResult = await instanceUnderTest.listEmailMessages({})
+        if (listResult.status !== ListOperationResultStatus.Success) {
+          expect.fail(`Unexpected non-success result ${listResult.status}`)
+        }
+        const messages = listResult.items
+        for (const message of messages) {
+          if (message.subject?.includes('Unsubscribable')) {
+            expect(message.unsubscribe?.mailto).toContain(mailtoUnsub)
+            expect(message.unsubscribe?.oneClickUrl).toContain(oneClickUrlUnsub)
+          } else {
+            expect(message.unsubscribe).toBeFalsy()
+          }
+        }
+      })
     })
 
     it('lists expected email messages respecting sortDate date range', async () => {
@@ -582,6 +634,7 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
       userClient = result.userClient
       sudo = result.sudo
       sudoOwnershipProofToken = result.ownershipProofToken
+      const emailServiceConfig = getEmailServiceConfig()
       senderAddress = await provisionEmailAddress(
         sudoOwnershipProofToken,
         instanceUnderTest,
@@ -608,20 +661,45 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
           encryptionStatus: EncryptionStatus.ENCRYPTED,
         }
 
-        sendResult = await instanceUnderTest.sendEmailMessage({
-          senderEmailAddressId: senderAddress.id,
-          emailMessageHeader: {
-            from: messageDetails.from[0],
-            to: messageDetails.to ?? [],
-            cc: messageDetails.cc ?? [],
-            bcc: messageDetails.bcc ?? [],
-            replyTo: messageDetails.replyTo ?? [],
-            subject: messageDetails.subject ?? '',
-          },
-          body: messageDetails.body ?? 'Hello, World',
-          attachments: messageDetails.attachments ?? [],
-          inlineAttachments: messageDetails.inlineAttachments ?? [],
-        })
+        if (i % 2 === 0) {
+          sendResult = await instanceUnderTest.sendEmailMessage({
+            senderEmailAddressId: senderAddress.id,
+            emailMessageHeader: {
+              from: messageDetails.from[0],
+              to: messageDetails.to ?? [],
+              cc: messageDetails.cc ?? [],
+              bcc: messageDetails.bcc ?? [],
+              replyTo: messageDetails.replyTo ?? [],
+              subject: messageDetails.subject ?? '',
+            },
+            body: messageDetails.body ?? 'Hello, World',
+            attachments: messageDetails.attachments ?? [],
+            inlineAttachments: messageDetails.inlineAttachments ?? [],
+          })
+        } else {
+          messageDetails.subject = `Unsubscribable ${subjectRandomizer}`
+          const rfc822 = [
+            `From: ${messageDetails.from[0].emailAddress}`,
+            `To: ${messageDetails.to![0].emailAddress}`,
+            `Subject: ${messageDetails.subject}`,
+            `Date: ${new Date().toUTCString()}`,
+            `List-Unsubscribe: <${mailtoUnsub}>, <${oneClickUrlUnsub}>`,
+            'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+            'MIME-Version: 1.0',
+            'Content-Type: text/plain; charset=utf-8',
+            '',
+            messageDetails.body,
+          ].join('\r\n')
+          await sendRawEmailMessage(
+            senderAddress.id,
+            rfc822,
+            senderAddress.identityId,
+            emailServiceConfig.transientBucket,
+            emailServiceConfig.region,
+            result.s3Client,
+            result.apiClient,
+          )
+        }
       }
 
       const folder = await getFolderByName({
@@ -740,6 +818,29 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
         10000,
         1000,
       )
+    })
+
+    it('should return unsubscribe headers when available', async () => {
+      expectSetupComplete()
+
+      await waitForExpect(async () => {
+        const listResult =
+          await instanceUnderTest.listEmailMessagesForEmailAddressId({
+            emailAddressId: senderAddress.id,
+          })
+        if (listResult.status !== ListOperationResultStatus.Success) {
+          expect.fail(`Unexpected non-success result ${listResult.status}`)
+        }
+        const messages = listResult.items
+        for (const message of messages) {
+          if (message.subject?.includes('Unsubscribable')) {
+            expect(message.unsubscribe?.mailto).toContain(mailtoUnsub)
+            expect(message.unsubscribe?.oneClickUrl).toContain(oneClickUrlUnsub)
+          } else {
+            expect(message.unsubscribe).toBeFalsy()
+          }
+        }
+      })
     })
 
     it('lists expected email messages respecting sortDate date range', async () => {
@@ -1116,6 +1217,7 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
       userClient = result.userClient
       sudo = result.sudo
       sudoOwnershipProofToken = result.ownershipProofToken
+      const emailServiceConfig = getEmailServiceConfig()
       senderAddress = await provisionEmailAddress(
         sudoOwnershipProofToken,
         instanceUnderTest,
@@ -1142,20 +1244,45 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
           encryptionStatus: EncryptionStatus.ENCRYPTED,
         }
 
-        sendResult = await instanceUnderTest.sendEmailMessage({
-          senderEmailAddressId: senderAddress.id,
-          emailMessageHeader: {
-            from: messageDetails.from[0],
-            to: messageDetails.to ?? [],
-            cc: messageDetails.cc ?? [],
-            bcc: messageDetails.bcc ?? [],
-            replyTo: messageDetails.replyTo ?? [],
-            subject: messageDetails.subject ?? '',
-          },
-          body: messageDetails.body ?? 'Hello, World',
-          attachments: messageDetails.attachments ?? [],
-          inlineAttachments: messageDetails.inlineAttachments ?? [],
-        })
+        if (i % 2 === 0) {
+          sendResult = await instanceUnderTest.sendEmailMessage({
+            senderEmailAddressId: senderAddress.id,
+            emailMessageHeader: {
+              from: messageDetails.from[0],
+              to: messageDetails.to ?? [],
+              cc: messageDetails.cc ?? [],
+              bcc: messageDetails.bcc ?? [],
+              replyTo: messageDetails.replyTo ?? [],
+              subject: messageDetails.subject ?? '',
+            },
+            body: messageDetails.body ?? 'Hello, World',
+            attachments: messageDetails.attachments ?? [],
+            inlineAttachments: messageDetails.inlineAttachments ?? [],
+          })
+        } else {
+          messageDetails.subject = `Unsubscribable ${subjectRandomizer}`
+          const rfc822 = [
+            `From: ${messageDetails.from[0].emailAddress}`,
+            `To: ${messageDetails.to![0].emailAddress}`,
+            `Subject: ${messageDetails.subject}`,
+            `Date: ${new Date().toUTCString()}`,
+            `List-Unsubscribe: <${mailtoUnsub}>, <${oneClickUrlUnsub}>`,
+            'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+            'MIME-Version: 1.0',
+            'Content-Type: text/plain; charset=utf-8',
+            '',
+            messageDetails.body,
+          ].join('\r\n')
+          await sendRawEmailMessage(
+            senderAddress.id,
+            rfc822,
+            senderAddress.identityId,
+            emailServiceConfig.transientBucket,
+            emailServiceConfig.region,
+            result.s3Client,
+            result.apiClient,
+          )
+        }
       }
 
       const folder = await getFolderByName({
@@ -1205,12 +1332,37 @@ describe('SudoEmailClient ListEmailMessages Test Suite', () => {
           expect(messages.items[0].from).toEqual(messageDetails.from)
           expect(messages.items[0].to).toEqual(messageDetails.to)
           expect(messages.items[0].encryptionStatus).toEqual(
-            EncryptionStatus.ENCRYPTED,
+            messages.items[0].subject?.includes('Unsubscribable')
+              ? EncryptionStatus.UNENCRYPTED
+              : EncryptionStatus.ENCRYPTED,
           )
         },
         10000,
         1000,
       )
+    })
+
+    it('should return unsubscribe headers when available', async () => {
+      expectSetupComplete()
+
+      await waitForExpect(async () => {
+        const listResult =
+          await instanceUnderTest.listEmailMessagesForEmailFolderId({
+            folderId: inboxFolder?.id ?? '',
+          })
+        if (listResult.status !== ListOperationResultStatus.Success) {
+          expect.fail(`Unexpected non-success result ${listResult.status}`)
+        }
+        const messages = listResult.items
+        for (const message of messages) {
+          if (message.subject?.includes('Unsubscribable')) {
+            expect(message.unsubscribe?.mailto).toContain(mailtoUnsub)
+            expect(message.unsubscribe?.oneClickUrl).toContain(oneClickUrlUnsub)
+          } else {
+            expect(message.unsubscribe).toBeFalsy()
+          }
+        }
+      })
     })
 
     it('returns empty list for no criteria matches', async () => {

@@ -175,6 +175,7 @@ describe('SudoEmailClient.listEmailMessagesForEmailFolderId Test Suite', () => {
           encryptionStatus: EntityDataFactory.emailMessage.encryptionStatus,
           date: EntityDataFactory.emailMessage.date,
           emailAliasId: EntityDataFactory.emailMessage.emailAliasId,
+          unsubscribe: undefined,
         },
       ],
       failed: [
