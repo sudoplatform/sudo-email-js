@@ -265,7 +265,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
     IN_NETWORK = 'IN_NETWORK',
     OUT_NETWORK = 'OUT_NETWORK',
   }
-  describe.each(Object.values(Paths))('%p path', (path) => {
+  describe.each(Object.values(Paths))('%s path', (path) => {
     let emailAddress2: EmailAddress
     let emailAlias2: EmailAlias
     let expectedEncryptionStatus: EncryptionStatus
@@ -329,6 +329,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -407,6 +408,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -458,6 +460,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -509,6 +512,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -559,6 +563,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -615,6 +620,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         // This includes an out-network address so should always be unencrypted
         encryptionStatus: EncryptionStatus.UNENCRYPTED,
       })
@@ -676,6 +682,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         // This includes an out-network address so should always be unencrypted
         encryptionStatus: EncryptionStatus.UNENCRYPTED,
       })
@@ -734,6 +741,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -802,6 +810,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -876,6 +885,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 
@@ -938,6 +948,7 @@ describe('SudoEmailClient SendEmailMessageViaAlias Test Suite', () => {
         date: expect.any(Date),
         ...input.emailMessageHeader,
         from: [input.emailMessageHeader.from],
+        replyTo: [input.emailMessageHeader.from],
         encryptionStatus: expectedEncryptionStatus,
       })
 

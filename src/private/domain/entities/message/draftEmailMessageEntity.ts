@@ -12,7 +12,9 @@ import { DraftEmailMessageMetadataEntity } from './draftEmailMessageMetadataEnti
  * @interface DraftEmailMessageEntity
  * @extends DraftEmailMessageMetadataEntity
  * @property {ArrayBuffer} rfc822Data The encrypted RFC822 data of the draft
+ * @property {Record<string, string>} metadata The S3 object metadata of the draft.
  */
 export interface DraftEmailMessageEntity extends DraftEmailMessageMetadataEntity {
   rfc822Data: ArrayBuffer
+  metadata: Record<string, string>
 }

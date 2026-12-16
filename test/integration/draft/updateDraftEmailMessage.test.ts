@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DefaultLogger } from '@sudoplatform/sudo-common'
+import { DefaultLogger, SudoKeyManager } from '@sudoplatform/sudo-common'
 import { Sudo, SudoProfilesClient } from '@sudoplatform/sudo-profiles'
 import { SudoUserClient } from '@sudoplatform/sudo-user'
 import { v4 } from 'uuid'
@@ -27,6 +27,8 @@ import { provisionEmailAddress } from '../util/provisionEmailAddress'
 import { Rfc822MessageDataProcessor } from '../../../src/private/util/rfc822MessageDataProcessor'
 import { arrayBufferToString } from '../../../src/private/util/buffer'
 import { provisionEmailAlias } from '../util/provisionEmailAlias'
+import { S3Client } from '../../../src/private/data/common/s3Client'
+import { overwriteDraftAsLegacyFormat } from '../util/legacyDraftMessage'
 
 describe('SudoEmailClient updateDraftEmailMessage Test Suite', () => {
   const log = new DefaultLogger('SudoEmailClientIntegrationTests')
@@ -37,6 +39,8 @@ describe('SudoEmailClient updateDraftEmailMessage Test Suite', () => {
   let sudo: Sudo
   let sudoOwnershipProofToken: string
   let runAliasTests: boolean = false
+  let s3Client: S3Client
+  let emailKeyManager: SudoKeyManager
 
   let emailAddress: EmailAddress
   let draftMetadata: DraftEmailMessageMetadata[] = []
@@ -49,6 +53,8 @@ describe('SudoEmailClient updateDraftEmailMessage Test Suite', () => {
     sudo = result.sudo
     sudoOwnershipProofToken = result.ownershipProofToken
     runAliasTests = await emailAliasesEnabled(instanceUnderTest)
+    s3Client = result.s3Client
+    emailKeyManager = result.keyManagers.email
 
     emailAddress = await provisionEmailAddress(
       sudoOwnershipProofToken,
@@ -662,6 +668,84 @@ describe('SudoEmailClient updateDraftEmailMessage Test Suite', () => {
           emailAliasId: v4(),
         }),
       ).rejects.toThrow(MessageNotFoundError)
+    })
+  })
+
+  describe('legacy drafts sealed with the device key', () => {
+    it('upgrades the draft to a per-draft key on update', async () => {
+      const body = 'Hello from a legacy draft'
+      const draftBuffer =
+        Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
+          from: [{ emailAddress: emailAddress.emailAddress }],
+          to: [],
+          cc: [],
+          bcc: [],
+          replyTo: [],
+          body,
+          attachments: [],
+        })
+      const metadata = await instanceUnderTest.createDraftEmailMessage({
+        rfc822Data: draftBuffer,
+        senderEmailAddressId: emailAddress.id,
+      })
+      draftMetadata.push(metadata)
+
+      // Rewrite the draft's S3 object as if it had been sealed directly with
+      // the device key, as drafts were before per-draft keys existed.
+      await overwriteDraftAsLegacyFormat({
+        userClient,
+        keyManager: emailKeyManager,
+        s3Client,
+        emailAddressId: emailAddress.id,
+        id: metadata.id,
+        rfc822Data: draftBuffer,
+      })
+
+      const updatedBody = 'Goodbye from an upgraded draft'
+      const updatedDraftBuffer =
+        Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
+          from: [{ emailAddress: emailAddress.emailAddress }],
+          to: [],
+          cc: [],
+          bcc: [],
+          replyTo: [],
+          body: updatedBody,
+          attachments: [],
+        })
+      const updatedMetadata = await instanceUnderTest.updateDraftEmailMessage({
+        id: metadata.id,
+        rfc822Data: updatedDraftBuffer,
+        senderEmailAddressId: emailAddress.id,
+      })
+      expect(updatedMetadata.id).toEqual(metadata.id)
+
+      const draftRes = await instanceUnderTest.getDraftEmailMessage({
+        id: metadata.id,
+        emailAddressId: emailAddress.id,
+      })
+
+      expect(draftRes).toEqual<DraftEmailMessage>({
+        ...metadata,
+        updatedAt: updatedMetadata.updatedAt,
+        rfc822Data: updatedDraftBuffer,
+      })
+
+      const draftResDataStr = arrayBufferToString(draftRes!.rfc822Data)
+      expect(draftResDataStr).toContain(updatedBody)
+
+      // And the upgraded draft can still be scheduled afterwards.
+      const sendAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      const scheduleResult = await instanceUnderTest.scheduleSendDraftMessage({
+        id: metadata.id,
+        emailAddressId: emailAddress.id,
+        sendAt,
+      })
+      expect(scheduleResult.id).toEqual(metadata.id)
+
+      await instanceUnderTest.cancelScheduledDraftMessage({
+        id: metadata.id,
+        emailAddressId: emailAddress.id,
+      })
     })
   })
 })

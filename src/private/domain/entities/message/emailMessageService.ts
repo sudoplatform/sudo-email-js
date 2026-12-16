@@ -36,6 +36,13 @@ export interface SaveDraftInput {
   senderEmailAddressId: string
   id?: string
   emailAliasId?: string
+  /**
+   * S3 object metadata of the draft being updated, as returned by a prior
+   * call to `getDraft`. When provided and the draft was sealed with a
+   * per-draft key, that same key is reused so a pending scheduled send is not
+   * invalidated by the update. Omit when saving a new draft.
+   */
+  existingMetadata?: Record<string, string>
 }
 
 /**
@@ -428,7 +435,9 @@ export class EmailMessageServiceDeleteDraftsError extends Error {
  */
 export interface EmailMessageService {
   /**
-   * Save a draft email message.
+   * Save a draft email message. When `input.id` is provided and
+   * `input.existingMetadata` identifies a draft sealed with a per-draft key,
+   * that key is reused; otherwise a new per-draft key is generated.
    *
    * @param {SaveDraftInput} input Parameters used to save a draft email message.
    * @returns {string} Identifier of the draft email message that was saved.

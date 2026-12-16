@@ -97,6 +97,7 @@ export class UpdateDraftEmailMessageUseCase {
       senderEmailAddressId,
       id,
       emailAliasId,
+      existingMetadata: draft.metadata,
     })
 
     return metadata

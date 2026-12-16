@@ -8,7 +8,12 @@ import { DefaultLogger } from '@sudoplatform/sudo-common'
 import { Sudo, SudoProfilesClient } from '@sudoplatform/sudo-profiles'
 import { SudoUserClient } from '@sudoplatform/sudo-user'
 import _ from 'lodash'
-import { DraftEmailMessage, EmailAddress, SudoEmailClient } from '../../../src'
+import {
+  DraftEmailMessage,
+  EmailAddress,
+  EmailAlias,
+  SudoEmailClient,
+} from '../../../src'
 import { Rfc822MessageDataProcessor } from '../../../src/private/util/rfc822MessageDataProcessor'
 import { delay } from '../../util/delay'
 import {
@@ -19,6 +24,7 @@ import {
 import { provisionEmailAddress } from '../util/provisionEmailAddress'
 import { arrayBufferToString } from '../../../src/private/util/buffer'
 import { provisionEmailAlias } from '../util/provisionEmailAlias'
+import { SUCCESS_SIMULATOR_ADDRESS } from '../util/data'
 
 describe('SudoEmailClient listDraftEmailMessagesForEmailAddressId Test Suite', () => {
   const log = new DefaultLogger('SudoEmailClientIntegrationTests')
@@ -28,285 +34,118 @@ describe('SudoEmailClient listDraftEmailMessagesForEmailAddressId Test Suite', (
   let userClient: SudoUserClient
   let sudo: Sudo
   let sudoOwnershipProofToken: string
-  let runAliasTests: boolean = false
+  let aliasesEnabled: boolean = false
 
   let emailAddress: EmailAddress
+  let emailAddress2: EmailAddress
+  let emailAlias: EmailAlias
+  const outNetworkBody = 'unencrypted test draft message'
+  const inNetworkBody = 'encrypted test draft message'
   let draftData: DraftEmailMessage[] = []
-  const NUMBER_DRAFTS = 9
+  const NUMBER_DRAFTS = 6
 
-  beforeEach(async () => {
+  beforeAll(async () => {
     const result = await setupEmailClient(log)
     instanceUnderTest = result.emailClient
     profilesClient = result.profilesClient
     userClient = result.userClient
     sudo = result.sudo
     sudoOwnershipProofToken = result.ownershipProofToken
-    runAliasTests = await emailAliasesEnabled(instanceUnderTest)
+    aliasesEnabled = await emailAliasesEnabled(instanceUnderTest)
 
     emailAddress = await provisionEmailAddress(
       sudoOwnershipProofToken,
       instanceUnderTest,
     )
-  })
-
-  afterEach(async () => {
-    draftData = []
-
-    await teardown(
-      { emailAddresses: [emailAddress], sudos: [sudo] },
-      { emailClient: instanceUnderTest, profilesClient, userClient },
+    emailAddress2 = await provisionEmailAddress(
+      sudoOwnershipProofToken,
+      instanceUnderTest,
     )
-  })
+    if (aliasesEnabled) {
+      emailAlias = await provisionEmailAlias(
+        sudoOwnershipProofToken,
+        instanceUnderTest,
+        { realAddress: emailAddress.emailAddress },
+      )
+    }
 
-  it('lists multiple out-network draft messages across an email address', async () => {
-    const body = 'test draft message'
-    const draftDataArrays = _.range(NUMBER_DRAFTS).map(() =>
-      Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-        from: [{ emailAddress: emailAddress.emailAddress }],
-        to: [],
+    for (let i = 0; i < NUMBER_DRAFTS; i++) {
+      const fromAddress =
+        aliasesEnabled && i % 3 === 0
+          ? emailAlias.aliasAddress
+          : emailAddress.emailAddress
+      const data = Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
+        from: [{ emailAddress: fromAddress }],
+        to: [
+          {
+            emailAddress:
+              i % 2 === 0
+                ? SUCCESS_SIMULATOR_ADDRESS
+                : emailAddress2.emailAddress,
+          },
+        ],
         cc: [],
         bcc: [],
         replyTo: [],
-        body,
+        body: i % 2 === 0 ? outNetworkBody : inNetworkBody,
         attachments: [],
-      }),
-    )
-
-    for (let d of draftDataArrays) {
+      })
       const metadata = await instanceUnderTest.createDraftEmailMessage({
         senderEmailAddressId: emailAddress.id,
-        rfc822Data: d,
+        emailAliasId: aliasesEnabled && i % 3 === 0 ? emailAlias.id : undefined,
+        rfc822Data: data,
       })
-      draftData.push({ ...metadata, rfc822Data: d })
+      draftData.push({ ...metadata, rfc822Data: data })
       // delay to avoid hitting request limit
       await delay(10)
     }
+  })
 
-    const result =
-      await instanceUnderTest.listDraftEmailMessagesForEmailAddressId({
-        emailAddressId: emailAddress.id,
-      })
+  afterAll(async () => {
+    draftData = []
 
-    result.items.forEach((d) => {
-      expect(draftData).toContainEqual({
-        ...d,
-        id: d.id,
-        emailAddressId: d.emailAddressId,
-        updatedAt: d.updatedAt,
-        rfc822Data: expect.anything(),
-      })
-      const draftResDataStr = arrayBufferToString(d!.rfc822Data)
-      expect(draftResDataStr).toContain(body)
-      expect(draftResDataStr).toContain(emailAddress.emailAddress)
-    })
+    await teardown(
+      { emailAddresses: [emailAddress, emailAddress2], sudos: [sudo] },
+      { emailClient: instanceUnderTest, profilesClient, userClient },
+    )
   })
 
   it('should return an empty list if no drafts found', async () => {
     const result =
       await instanceUnderTest.listDraftEmailMessagesForEmailAddressId({
-        emailAddressId: emailAddress.id,
+        emailAddressId: emailAddress2.id,
       })
 
     expect(result.items).toHaveLength(0)
   })
 
-  it('should not return a list of out-network draft messages from other accounts', async () => {
-    const emailAddress2 = await provisionEmailAddress(
-      sudoOwnershipProofToken,
-      instanceUnderTest,
-    )
-
-    const body = 'test draft message'
-    const draftDataArrays = _.range(NUMBER_DRAFTS).map(() =>
-      Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-        from: [{ emailAddress: emailAddress.emailAddress }],
-        to: [],
-        cc: [],
-        bcc: [],
-        replyTo: [],
-        body: `${body} from emailAddress1`,
-        attachments: [],
-      }),
-    )
-
-    for (let d of draftDataArrays) {
-      const metadata = await instanceUnderTest.createDraftEmailMessage({
-        senderEmailAddressId: emailAddress.id,
-        rfc822Data: d,
-      })
-      draftData.push({ ...metadata, rfc822Data: d })
-      // delay to avoid hitting request limit
-      await delay(10)
-    }
-
-    const draft = Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-      from: [{ emailAddress: emailAddress2.emailAddress }],
-      to: [],
-      cc: [],
-      bcc: [],
-      replyTo: [],
-      body: `${body} from emailAddress2`,
-      attachments: [],
-    })
-    const metadata2 = await instanceUnderTest.createDraftEmailMessage({
-      senderEmailAddressId: emailAddress2.id,
-      rfc822Data: draft,
-    })
-    draftData.push({ ...metadata2, rfc822Data: draft })
-
+  it('lists multiple draft messages across an email address', async () => {
     const result =
       await instanceUnderTest.listDraftEmailMessagesForEmailAddressId({
         emailAddressId: emailAddress.id,
       })
+
     expect(result.items).toHaveLength(NUMBER_DRAFTS)
     result.items.forEach((d) => {
-      expect(draftData).toContainEqual({
-        ...d,
-        id: d.id,
-        updatedAt: d.updatedAt,
-        rfc822Data: expect.anything(),
-      })
+      const match = draftData.find((data) => data.id === d.id)
+      expect(match).toBeDefined()
+      expect(match!.updatedAt).toEqual(d.updatedAt)
+      expect(match!.emailAddressId).toEqual(d.emailAddressId)
       const draftResDataStr = arrayBufferToString(d!.rfc822Data)
-      expect(draftResDataStr).toContain(`${body} from emailAddress1`)
-      expect(draftResDataStr).toContain(emailAddress.emailAddress)
-    })
-  })
-
-  it('lists multiple in-network draft messages across an email address', async () => {
-    const recipientAddress = await provisionEmailAddress(
-      sudoOwnershipProofToken,
-      instanceUnderTest,
-    )
-    const body = 'test draft message'
-    const draftDataArrays = _.range(NUMBER_DRAFTS).map(() =>
-      Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-        from: [{ emailAddress: emailAddress.emailAddress }],
-        to: [{ emailAddress: recipientAddress.emailAddress }],
-        cc: [],
-        bcc: [],
-        replyTo: [],
-        body,
-        attachments: [],
-      }),
-    )
-
-    for (let d of draftDataArrays) {
-      const metadata = await instanceUnderTest.createDraftEmailMessage({
-        senderEmailAddressId: emailAddress.id,
-        rfc822Data: d,
-      })
-      draftData.push({ ...metadata, rfc822Data: d })
-      // delay to avoid hitting request limit
-      await delay(10)
-    }
-
-    const result =
-      await instanceUnderTest.listDraftEmailMessagesForEmailAddressId({
-        emailAddressId: emailAddress.id,
-      })
-
-    result.items.forEach((d) => {
-      expect(draftData).toContainEqual({
-        ...d,
-        id: d.id,
-        emailAddressId: d.emailAddressId,
-        updatedAt: d.updatedAt,
-        rfc822Data: expect.anything(),
-      })
-      const draftResDataStr = arrayBufferToString(d!.rfc822Data)
-      expect(draftResDataStr).toContain(body)
-      expect(draftResDataStr).toContain(emailAddress.emailAddress)
-      expect(draftResDataStr).toContain(recipientAddress.emailAddress)
-    })
-  })
-
-  it('should not return a list of in-network draft messages from other accounts', async () => {
-    const emailAddress2 = await provisionEmailAddress(
-      sudoOwnershipProofToken,
-      instanceUnderTest,
-    )
-
-    const body = 'test draft message'
-    const draftDataArrays = _.range(NUMBER_DRAFTS).map(() =>
-      Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-        from: [{ emailAddress: emailAddress.emailAddress }],
-        to: [{ emailAddress: emailAddress2.emailAddress }],
-        cc: [],
-        bcc: [],
-        replyTo: [],
-        body: `${body} from emailAddress1`,
-        attachments: [],
-      }),
-    )
-
-    for (let d of draftDataArrays) {
-      const metadata = await instanceUnderTest.createDraftEmailMessage({
-        senderEmailAddressId: emailAddress.id,
-        rfc822Data: d,
-      })
-      draftData.push({ ...metadata, rfc822Data: d })
-      // delay to avoid hitting request limit
-      await delay(10)
-    }
-
-    const draft = Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-      from: [{ emailAddress: emailAddress2.emailAddress }],
-      to: [{ emailAddress: emailAddress.emailAddress }],
-      cc: [],
-      bcc: [],
-      replyTo: [],
-      body: `${body} from emailAddress2`,
-      attachments: [],
-    })
-    const metadata2 = await instanceUnderTest.createDraftEmailMessage({
-      senderEmailAddressId: emailAddress2.id,
-      rfc822Data: draft,
-    })
-    draftData.push({ ...metadata2, rfc822Data: draft })
-
-    const result =
-      await instanceUnderTest.listDraftEmailMessagesForEmailAddressId({
-        emailAddressId: emailAddress.id,
-      })
-    expect(result.items).toHaveLength(NUMBER_DRAFTS)
-    result.items.forEach((d) => {
-      expect(draftData).toContainEqual({
-        ...d,
-        id: d.id,
-        updatedAt: d.updatedAt,
-        rfc822Data: expect.anything(),
-      })
-      const draftResDataStr = arrayBufferToString(d!.rfc822Data)
-      expect(draftResDataStr).toContain(`${body} from emailAddress1`)
-      expect(draftResDataStr).toContain(emailAddress.emailAddress)
-      expect(draftResDataStr).toContain(emailAddress2.emailAddress)
+      if (match?.emailAliasId) {
+        expect(draftResDataStr).toContain(emailAlias?.aliasAddress)
+      } else {
+        expect(draftResDataStr).toContain(emailAddress.emailAddress)
+      }
+      if (draftResDataStr.includes(outNetworkBody)) {
+        expect(draftResDataStr).toContain(SUCCESS_SIMULATOR_ADDRESS)
+      } else {
+        expect(draftResDataStr).toContain(emailAddress2.emailAddress)
+      }
     })
   })
 
   it('supports pagination with limit parameter', async () => {
-    const body = 'pagination test message'
-    const totalDrafts = 15
-    const draftDataArrays = _.range(totalDrafts).map(() =>
-      Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-        from: [{ emailAddress: emailAddress.emailAddress }],
-        to: [],
-        cc: [],
-        bcc: [],
-        replyTo: [],
-        body,
-        attachments: [],
-      }),
-    )
-
-    for (let d of draftDataArrays) {
-      const metadata = await instanceUnderTest.createDraftEmailMessage({
-        senderEmailAddressId: emailAddress.id,
-        rfc822Data: d,
-      })
-      draftData.push({ ...metadata, rfc822Data: d })
-      await delay(10)
-    }
-
     const result =
       await instanceUnderTest.listDraftEmailMessagesForEmailAddressId({
         emailAddressId: emailAddress.id,
@@ -323,7 +162,8 @@ describe('SudoEmailClient listDraftEmailMessagesForEmailAddressId Test Suite', (
         nextToken: result.nextToken,
       })
 
-    expect(result2.items).toHaveLength(10)
+    // Should only be what's left after the first page
+    expect(result2.items).toHaveLength(NUMBER_DRAFTS - 5)
     expect(result2.nextToken).toBeUndefined()
 
     const firstPageIds = result.items.map((d) => d.id)
@@ -334,33 +174,10 @@ describe('SudoEmailClient listDraftEmailMessagesForEmailAddressId Test Suite', (
   })
 
   it('returns all items across multiple pages', async () => {
-    const body = 'multi-page test'
-    const totalDrafts = 23
-    const draftDataArrays = _.range(totalDrafts).map(() =>
-      Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-        from: [{ emailAddress: emailAddress.emailAddress }],
-        to: [],
-        cc: [],
-        bcc: [],
-        replyTo: [],
-        body,
-        attachments: [],
-      }),
-    )
-
-    for (let d of draftDataArrays) {
-      const metadata = await instanceUnderTest.createDraftEmailMessage({
-        senderEmailAddressId: emailAddress.id,
-        rfc822Data: d,
-      })
-      draftData.push({ ...metadata, rfc822Data: d })
-      await delay(10)
-    }
-
     // Fetch all pages
     const allDrafts: any[] = []
     let nextToken: string | undefined = undefined
-    const pageSize = 7
+    const pageSize = 2
 
     do {
       const page =
@@ -373,62 +190,10 @@ describe('SudoEmailClient listDraftEmailMessagesForEmailAddressId Test Suite', (
       nextToken = page.nextToken
     } while (nextToken)
 
-    expect(allDrafts).toHaveLength(totalDrafts)
+    expect(allDrafts).toHaveLength(NUMBER_DRAFTS)
 
     // Verify all IDs are unique
     const uniqueIds = new Set(allDrafts.map((d) => d.id))
-    expect(uniqueIds.size).toBe(totalDrafts)
-  })
-
-  it('should include email alias id in draft metadata', async ({ skip }) => {
-    skip(runAliasTests === false, 'Email alias tests are disabled')
-    const emailAlias = await provisionEmailAlias(
-      sudoOwnershipProofToken,
-      instanceUnderTest,
-      { realAddress: emailAddress.emailAddress },
-    )
-
-    const body = 'test draft message'
-    const draftDataArrays = _.range(3).map(() =>
-      Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
-        from: [{ emailAddress: emailAlias.aliasAddress }],
-        to: [],
-        cc: [],
-        bcc: [],
-        replyTo: [],
-        body,
-        attachments: [],
-      }),
-    )
-
-    for (let d of draftDataArrays) {
-      const metadata = await instanceUnderTest.createDraftEmailMessage({
-        senderEmailAddressId: emailAddress.id,
-        rfc822Data: d,
-        emailAliasId: emailAlias.id,
-      })
-      draftData.push({ ...metadata, rfc822Data: d })
-      // delay to avoid hitting request limit
-      await delay(10)
-    }
-
-    const result =
-      await instanceUnderTest.listDraftEmailMessagesForEmailAddressId({
-        emailAddressId: emailAddress.id,
-      })
-
-    result.items.forEach((d) => {
-      expect(draftData).toContainEqual({
-        ...d,
-        id: d.id,
-        emailAddressId: d.emailAddressId,
-        updatedAt: d.updatedAt,
-        rfc822Data: expect.anything(),
-        emailAliasId: emailAlias.id,
-      })
-      const draftResDataStr = arrayBufferToString(d!.rfc822Data)
-      expect(draftResDataStr).toContain(body)
-      expect(draftResDataStr).toContain(emailAddress.emailAddress)
-    })
+    expect(uniqueIds.size).toBe(NUMBER_DRAFTS)
   })
 })

@@ -13,13 +13,13 @@ import {
   PublicKey,
   PublicKeyFormat,
   SudoKeyManager,
-  SymmetricEncryptionOptions,
   Buffer as BufferUtil,
   Base64,
 } from '@sudoplatform/sudo-common'
 import { Mutex } from 'async-mutex'
 import { v4 } from 'uuid'
 import { InternalError } from '../../../public/errors'
+import { arrayBufferToBase64 } from '../../util/buffer'
 import { PublicKeyFormatTransformer } from './transformer/publicKeyFormatTransformer'
 
 export enum DeviceKeyWorkerKeyFormat {
@@ -99,6 +99,31 @@ export interface EncryptWithSymmetricKeyInput {
   key: ArrayBuffer
   data: ArrayBuffer
   iv?: ArrayBuffer
+}
+
+/**
+ * Input used to decrypt the data with the input symmetric key.
+ *
+ * @property {ArrayBuffer} key The symmetric key used to decrypt the data.
+ * @property {ArrayBuffer} data Data to decrypt.
+ * @property {ArrayBuffer} iv (Optional) The initialization vector. Must be 128 bit in size for AES-CBC and 96 for AES-GCM.
+ */
+export interface DecryptWithSymmetricKeyInput {
+  key: ArrayBuffer
+  data: ArrayBuffer
+  iv?: ArrayBuffer
+}
+
+/**
+ * Input used to unwrap a symmetric key that was sealed under a named
+ * symmetric key in the key store.
+ *
+ * @property {string} keyId The id of the key store key the data is sealed under.
+ * @property {string} encrypted The base64-encoded sealed key data.
+ */
+export interface UnsealSymmetricKeyDataInput {
+  keyId: string
+  encrypted: string
 }
 
 /**
@@ -200,11 +225,30 @@ export interface DeviceKeyWorker {
     input: EncryptWithSymmetricKeyInput,
   ): Promise<ArrayBuffer>
 
+  /**
+   * Decrypts the given data with the given raw symmetric key bytes.
+   * @param {DecryptWithSymmetricKeyInput} input
+   * @returns {ArrayBuffer} The decrypted data
+   */
+  decryptWithSymmetricKey(
+    input: DecryptWithSymmetricKeyInput,
+  ): Promise<ArrayBuffer>
+
   encryptWithPublicKey(input: EncryptWithPublicKeyInput): Promise<ArrayBuffer>
 
   unsealString(input: UnsealInput): Promise<string>
 
   unsealWithKeyPairId(input: UnsealWithKeyPairIdInput): Promise<ArrayBuffer>
+
+  /**
+   * Unwraps a symmetric key that was sealed under a named symmetric key in
+   * the key store, returning the raw key bytes.
+   * @param {UnsealSymmetricKeyDataInput} input
+   * @returns {ArrayBuffer} The unwrapped key bytes
+   */
+  unsealSymmetricKeyData(
+    input: UnsealSymmetricKeyDataInput,
+  ): Promise<ArrayBuffer>
 
   getKeyData(id: string, type: KeyType): Promise<ArrayBuffer | undefined>
 }
@@ -568,6 +612,14 @@ export class DefaultDeviceKeyWorker implements DeviceKeyWorker {
     }
   }
 
+  async decryptWithSymmetricKey({
+    key,
+    data,
+    iv,
+  }: DecryptWithSymmetricKeyInput): Promise<ArrayBuffer> {
+    return await this.keyManager.decryptWithSymmetricKey(key, data, { iv })
+  }
+
   async encryptWithPublicKey(
     input: EncryptWithPublicKeyInput,
   ): Promise<ArrayBuffer> {
@@ -618,11 +670,11 @@ export class DefaultDeviceKeyWorker implements DeviceKeyWorker {
         throw new DecodeError('Could not unseal cipher key')
       }
 
-      return await this.decryptWithSymmetricKey(
-        unsealedCipherKey,
-        input.sealedPayload,
-        { iv: input.iv },
-      )
+      return await this.decryptWithSymmetricKey({
+        key: unsealedCipherKey,
+        data: input.sealedPayload,
+        iv: input.iv,
+      })
     } catch (e) {
       console.error('error decrypting', { e })
       throw e
@@ -642,14 +694,6 @@ export class DefaultDeviceKeyWorker implements DeviceKeyWorker {
     }
   }
 
-  private async decryptWithSymmetricKey(
-    key: ArrayBuffer,
-    data: ArrayBuffer,
-    options: SymmetricEncryptionOptions,
-  ): Promise<ArrayBuffer> {
-    return this.keyManager.decryptWithSymmetricKey(key, data, options)
-  }
-
   /**
    * Appends `buffer2` to the end of `buffer1` and returns the result as a string
    * @param {ArrayBuffer} buffer1
@@ -665,12 +709,7 @@ export class DefaultDeviceKeyWorker implements DeviceKeyWorker {
     )
     transitoryBuffer.set(new Uint8Array(buffer1), 0)
     transitoryBuffer.set(new Uint8Array(buffer2), buffer1.byteLength)
-    let string = ''
-    transitoryBuffer.forEach((b) => {
-      const x = String.fromCharCode(b)
-      string = string + x
-    })
-    return btoa(string)
+    return arrayBufferToBase64(transitoryBuffer.buffer)
   }
 
   private async sealWithSymmetricKeyId({
@@ -689,12 +728,28 @@ export class DefaultDeviceKeyWorker implements DeviceKeyWorker {
       encrypted,
       options,
     )
-    let string = ''
-    new Uint8Array(sealed).forEach((b) => {
-      const x = String.fromCharCode(b)
-      string = string + x
-    })
-    return btoa(string)
+    return arrayBufferToBase64(sealed)
+  }
+
+  async unsealSymmetricKeyData({
+    keyId,
+    encrypted,
+  }: UnsealSymmetricKeyDataInput): Promise<ArrayBuffer> {
+    const decodeEncrypted = Base64.decode(encrypted)
+    try {
+      return await this.keyManager.decryptWithSymmetricKeyName(
+        keyId,
+        decodeEncrypted,
+        {},
+      )
+    } catch (err) {
+      if (err instanceof KeyNotFoundError) {
+        throw err
+      }
+      const message = 'Could not unwrap sealed key data'
+      this.log.error(message, { err })
+      throw new DecodeError(message)
+    }
   }
 
   private async unsealWithSymmetricKeyId({

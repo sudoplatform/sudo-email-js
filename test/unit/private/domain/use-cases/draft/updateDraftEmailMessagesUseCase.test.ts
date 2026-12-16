@@ -111,11 +111,17 @@ describe('UpdateDraftEmailMessageUseCase Test Suite', () => {
       const senderEmailAddressId = v4()
       const updatedAt = new Date()
 
+      const existingMetadata = {
+        'key-id': 'existingKeyId',
+        algorithm: 'AES/CBC/PKCS7Padding',
+        'wrapped-key': 'existingWrappedKey',
+      }
       when(mockEmailMessageService.getDraft(anything())).thenResolve({
         id,
         emailAddressId: senderEmailAddressId,
         updatedAt: new Date(),
         rfc822Data,
+        metadata: existingMetadata,
       })
 
       when(mockEmailMessageService.saveDraft(anything())).thenResolve({
@@ -145,6 +151,7 @@ describe('UpdateDraftEmailMessageUseCase Test Suite', () => {
         senderEmailAddressId,
         id,
         emailAliasId: undefined,
+        existingMetadata,
       })
     })
 
@@ -295,12 +302,18 @@ describe('UpdateDraftEmailMessageUseCase Test Suite', () => {
       const updatedAt = new Date()
       const emailAliasId = v4()
 
+      const existingMetadata = {
+        'key-id': 'existingKeyId',
+        algorithm: 'AES/CBC/PKCS7Padding',
+        'wrapped-key': 'existingWrappedKey',
+      }
       when(mockEmailMessageService.getDraft(anything())).thenResolve({
         id,
         emailAddressId: senderEmailAddressId,
         updatedAt,
         rfc822Data,
         emailAliasId,
+        metadata: existingMetadata,
       })
 
       when(mockEmailMessageService.saveDraft(anything())).thenResolve({
@@ -337,6 +350,7 @@ describe('UpdateDraftEmailMessageUseCase Test Suite', () => {
         senderEmailAddressId,
         id,
         emailAliasId,
+        existingMetadata,
       })
     })
 
@@ -423,6 +437,7 @@ describe('UpdateDraftEmailMessageUseCase Test Suite', () => {
           senderEmailAddressId,
           id,
           emailAliasId: undefined,
+          existingMetadata: undefined,
         })
       })
 

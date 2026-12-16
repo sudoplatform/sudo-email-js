@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DefaultLogger } from '@sudoplatform/sudo-common'
+import { DefaultLogger, SudoKeyManager } from '@sudoplatform/sudo-common'
 import {
   AddressNotFoundError,
   DraftEmailMessageMetadata,
@@ -20,8 +20,11 @@ import { setupEmailClient, teardown } from '../util/emailClientLifecycle'
 import { provisionEmailAddress } from '../util/provisionEmailAddress'
 import { provisionEmailAlias } from '../util/provisionEmailAlias'
 import { Rfc822MessageDataProcessor } from '../../../src/private/util/rfc822MessageDataProcessor'
+import { arrayBufferToString } from '../../../src/private/util/buffer'
 import { DateTime } from 'luxon'
 import { v4 } from 'uuid'
+import { S3Client } from '../../../src/private/data/common/s3Client'
+import { overwriteDraftAsLegacyFormat } from '../util/legacyDraftMessage'
 
 describe('ScheduleSendDraftMessage Integration Test Suite', () => {
   const log = new DefaultLogger(
@@ -33,6 +36,8 @@ describe('ScheduleSendDraftMessage Integration Test Suite', () => {
   let userClient: SudoUserClient
   let sudo: Sudo
   let sudoOwnershipProofToken: string
+  let s3Client: S3Client
+  let emailKeyManager: SudoKeyManager
 
   let emailAddress: EmailAddress
   let draftMetadata: DraftEmailMessageMetadata
@@ -45,6 +50,8 @@ describe('ScheduleSendDraftMessage Integration Test Suite', () => {
     userClient = result.userClient
     sudo = result.sudo
     sudoOwnershipProofToken = result.ownershipProofToken
+    s3Client = result.s3Client
+    emailKeyManager = result.keyManagers.email
 
     emailAddress = await provisionEmailAddress(
       sudoOwnershipProofToken,
@@ -196,6 +203,59 @@ describe('ScheduleSendDraftMessage Integration Test Suite', () => {
       })
       await instanceUnderTest.deprovisionEmailAlias({
         emailAliasId: emailAlias.id,
+      })
+    })
+  })
+
+  describe('legacy drafts sealed with the device key', () => {
+    it('upgrades the draft to a per-draft key and schedules it successfully', async () => {
+      const draftBuffer =
+        Rfc822MessageDataProcessor.encodeToInternetMessageBuffer({
+          from: [{ emailAddress: emailAddress.emailAddress }],
+          to: [{ emailAddress: emailAddress.emailAddress }],
+          cc: [],
+          bcc: [],
+          replyTo: [],
+          body: 'Hello from a legacy draft',
+          attachments: [],
+          subject: 'legacy draft subject',
+        })
+
+      // Rewrite the draft's S3 object as if it had been sealed directly with
+      // the device key, as drafts were before per-draft keys existed.
+      await overwriteDraftAsLegacyFormat({
+        userClient,
+        keyManager: emailKeyManager,
+        s3Client,
+        emailAddressId: emailAddress.id,
+        id: draftMetadata.id,
+        rfc822Data: draftBuffer,
+      })
+
+      const result = await instanceUnderTest.scheduleSendDraftMessage({
+        id: draftMetadata.id,
+        emailAddressId: emailAddress.id,
+        sendAt,
+      })
+
+      expect(result.id).toEqual(draftMetadata.id)
+      expect(result.emailAddressId).toEqual(emailAddress.id)
+      expect(result.sendAt).toEqual(sendAt)
+      expect(result.state).toEqual(ScheduledDraftMessageState.SCHEDULED)
+
+      // The draft should now be readable again, re-sealed under a new
+      // per-draft key.
+      const draftRes = await instanceUnderTest.getDraftEmailMessage({
+        id: draftMetadata.id,
+        emailAddressId: emailAddress.id,
+      })
+      expect(draftRes).toBeDefined()
+      const draftResDataStr = arrayBufferToString(draftRes!.rfc822Data)
+      expect(draftResDataStr).toContain('Hello from a legacy draft')
+
+      await instanceUnderTest.cancelScheduledDraftMessage({
+        id: draftMetadata.id,
+        emailAddressId: emailAddress.id,
       })
     })
   })

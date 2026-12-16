@@ -201,44 +201,62 @@ export class DefaultEmailMessageService implements EmailMessageService {
     Metadata: {
       KeyIdName: 'key-id',
       AlgorithmName: 'algorithm',
+      WrappedKeyName: 'wrapped-key',
     },
     SymmetricKeyEncryptionAlgorithm: 'AES/CBC/PKCS7Padding',
+    PerDraftKeySizeBytes: 32,
   }
 
-  async saveDraft({
+  async saveDraft(
+    input: SaveDraftInput,
+  ): Promise<DraftEmailMessageMetadataEntity> {
+    const { id, emailAddressId, updatedAt, emailAliasId } =
+      await this.sealAndUploadDraft(input)
+    return { id, emailAddressId, updatedAt, emailAliasId }
+  }
+
+  /**
+   * Seals `rfc822Data` with a per-draft key and uploads it as the draft's S3
+   * object, returning the per-draft key and metadata used alongside the
+   * usual draft metadata entity. See {@link getOrCreatePerDraftKey} for how
+   * the key is chosen.
+   */
+  private async sealAndUploadDraft({
     rfc822Data,
     senderEmailAddressId,
     id,
     emailAliasId,
-  }: SaveDraftInput): Promise<DraftEmailMessageMetadataEntity> {
-    const keyId = await this.deviceKeyWorker.getCurrentSymmetricKeyId()
-    if (!keyId) {
-      throw new KeyNotFoundError('Symmetric key not found')
+    existingMetadata,
+  }: SaveDraftInput): Promise<
+    DraftEmailMessageMetadataEntity & {
+      perDraftKey: ArrayBuffer
+      metadata: Record<string, string>
     }
+  > {
+    const { perDraftKey, keyId, wrappedKey } =
+      await this.getOrCreatePerDraftKey(existingMetadata)
+
     let keyPrefix =
       await this.constructS3KeyForEmailAddressId(senderEmailAddressId)
     keyPrefix = `${keyPrefix}/draft`
     keyPrefix = this.addEmailMaskIdToS3KeyPrefix(keyPrefix, emailAliasId)
     const draftId = id ?? v4()
     const key = `${keyPrefix}/${draftId}`
-    const sealed = await this.deviceKeyWorker.sealString({
-      keyType: KeyType.SymmetricKey,
-      payload: rfc822Data,
-      keyId,
+    const sealed = await this.deviceKeyWorker.encryptWithSymmetricKey({
+      key: perDraftKey,
+      data: rfc822Data,
     })
-    this.log.debug(this.saveDraft.name, { sealed })
-    // Metadata are automatically converted to lower case, so snake case should be used
     const metadata = {
       [this.Defaults.Metadata.KeyIdName]: keyId,
       [this.Defaults.Metadata.AlgorithmName]:
         this.Defaults.SymmetricKeyEncryptionAlgorithm,
+      [this.Defaults.Metadata.WrappedKeyName]: wrappedKey,
     }
-    this.log.debug(this.saveDraft.name, { metadata })
     const draft = await this.s3Client.upload({
       bucket: this.emailServiceConfig.bucket,
       region: this.emailServiceConfig.region,
       key,
-      body: sealed,
+      body: Base64.encode(sealed),
       metadata,
     })
 
@@ -247,7 +265,51 @@ export class DefaultEmailMessageService implements EmailMessageService {
       emailAddressId: senderEmailAddressId,
       updatedAt: draft.lastModified,
       emailAliasId,
+      perDraftKey,
+      metadata,
     }
+  }
+
+  /**
+   * The per-draft key to seal a draft's body with, and the metadata that
+   * records it.
+   *
+   * If `existingMetadata` identifies a draft already sealed with a per-draft
+   * key, that key is unwrapped and reused, so a pending scheduled send keyed
+   * on it is not invalidated. Otherwise a new per-draft key is generated and
+   * wrapped under the current device symmetric key.
+   */
+  private async getOrCreatePerDraftKey(
+    existingMetadata: Record<string, string> | undefined,
+  ): Promise<{ perDraftKey: ArrayBuffer; keyId: string; wrappedKey: string }> {
+    const existingKeyId = existingMetadata?.[this.Defaults.Metadata.KeyIdName]
+    const existingWrappedKey =
+      existingMetadata?.[this.Defaults.Metadata.WrappedKeyName]
+    if (existingKeyId && existingWrappedKey) {
+      const perDraftKey = await this.deviceKeyWorker.unsealSymmetricKeyData({
+        keyId: existingKeyId,
+        encrypted: existingWrappedKey,
+      })
+      return {
+        perDraftKey,
+        keyId: existingKeyId,
+        wrappedKey: existingWrappedKey,
+      }
+    }
+
+    const perDraftKey = await this.deviceKeyWorker.generateRandomData(
+      this.Defaults.PerDraftKeySizeBytes,
+    )
+    const keyId = await this.deviceKeyWorker.getCurrentSymmetricKeyId()
+    if (!keyId) {
+      throw new KeyNotFoundError('Symmetric key not found')
+    }
+    const wrappedKey = await this.deviceKeyWorker.sealString({
+      keyType: KeyType.SymmetricKey,
+      payload: perDraftKey,
+      keyId,
+    })
+    return { perDraftKey, keyId, wrappedKey }
   }
 
   async deleteDrafts({
@@ -290,6 +352,7 @@ export class DefaultEmailMessageService implements EmailMessageService {
     keyPrefix = this.addEmailMaskIdToS3KeyPrefix(keyPrefix, emailAliasId)
     const key = `${keyPrefix}/${id}`
     let sealedString: string
+    let metadata: Record<string, string> | undefined
     let keyId: string | undefined
     let algorithm: string | undefined
     let updatedAt: Date
@@ -303,8 +366,9 @@ export class DefaultEmailMessageService implements EmailMessageService {
       updatedAt = result.lastModified
       sealedString = result.body
       // Metadata are stored as lower case, so snake case is used.
-      keyId = result.metadata?.[this.Defaults.Metadata.KeyIdName]
-      algorithm = result.metadata?.[this.Defaults.Metadata.AlgorithmName]
+      metadata = result.metadata
+      keyId = metadata?.[this.Defaults.Metadata.KeyIdName]
+      algorithm = metadata?.[this.Defaults.Metadata.AlgorithmName]
     } catch (error: unknown) {
       const s3DownloadError = error as S3DownloadError
       if (s3DownloadError.code === S3Error.NoSuchKey) {
@@ -312,21 +376,27 @@ export class DefaultEmailMessageService implements EmailMessageService {
       }
       throw error
     }
+    if (!metadata) {
+      throw new InternalError('No metadata associated with s3 object')
+    }
     if (!keyId) {
       throw new InternalError('No sealed keyId associated with s3 object')
     }
     if (!algorithm) {
       throw new InternalError('No sealed algorithm associated with s3 object')
     }
-    const keyType =
-      algorithm === this.Defaults.SymmetricKeyEncryptionAlgorithm
-        ? KeyType.SymmetricKey
-        : KeyType.KeyPair
-    const unsealedData = await this.deviceKeyWorker.unsealString({
-      keyType,
-      keyId,
-      encrypted: sealedString,
-    })
+    const wrappedKey = metadata[this.Defaults.Metadata.WrappedKeyName]
+
+    const unsealedData = wrappedKey
+      ? await this.unsealWithPerDraftKey({ keyId, wrappedKey, sealedString })
+      : await this.deviceKeyWorker.unsealString({
+          keyType:
+            algorithm === this.Defaults.SymmetricKeyEncryptionAlgorithm
+              ? KeyType.SymmetricKey
+              : KeyType.KeyPair,
+          keyId,
+          encrypted: sealedString,
+        })
 
     if (
       unsealedData.includes(SecureEmailAttachmentType.BODY.contentId) ||
@@ -343,6 +413,7 @@ export class DefaultEmailMessageService implements EmailMessageService {
         updatedAt,
         rfc822Data,
         emailAliasId,
+        metadata,
       }
     }
 
@@ -352,7 +423,31 @@ export class DefaultEmailMessageService implements EmailMessageService {
       updatedAt,
       rfc822Data: BufferUtil.fromString(unsealedData),
       emailAliasId,
+      metadata,
     }
+  }
+
+  /**
+   * Unwraps a draft's per-draft key and decrypts its sealed body with it.
+   */
+  private async unsealWithPerDraftKey({
+    keyId,
+    wrappedKey,
+    sealedString,
+  }: {
+    keyId: string
+    wrappedKey: string
+    sealedString: string
+  }): Promise<string> {
+    const perDraftKey = await this.deviceKeyWorker.unsealSymmetricKeyData({
+      keyId,
+      encrypted: wrappedKey,
+    })
+    const decrypted = await this.deviceKeyWorker.decryptWithSymmetricKey({
+      key: perDraftKey,
+      data: Base64.decode(sealedString),
+    })
+    return new TextDecoder('utf-8', { fatal: true }).decode(decrypted)
   }
 
   async listDraftsMetadataForEmailAddressId({
@@ -407,8 +502,7 @@ export class DefaultEmailMessageService implements EmailMessageService {
     keyPrefix = `${keyPrefix}/draft`
     keyPrefix = this.addEmailMaskIdToS3KeyPrefix(keyPrefix, emailAliasId)
     const key = `${keyPrefix}/${id}`
-    let keyId: string | undefined
-    let algorithm: string | undefined
+    let metadata: Record<string, string> | undefined
 
     try {
       const headObjectData = await this.s3Client.getHeadObjectData({
@@ -421,9 +515,7 @@ export class DefaultEmailMessageService implements EmailMessageService {
         this.log.error('Draft message not found', { id, emailAddressId, key })
         throw new MessageNotFoundError(`Draft message not found ${id}`)
       }
-      keyId = headObjectData.metadata?.[this.Defaults.Metadata.KeyIdName]
-      algorithm =
-        headObjectData.metadata?.[this.Defaults.Metadata.AlgorithmName]
+      metadata = headObjectData.metadata
     } catch (error: unknown) {
       const s3GetHeadObjectError = error as S3GetHeadObjectDataError
       if (s3GetHeadObjectError.code === S3Error.NoSuchKey) {
@@ -434,36 +526,81 @@ export class DefaultEmailMessageService implements EmailMessageService {
       throw error
     }
 
+    const keyId = metadata?.[this.Defaults.Metadata.KeyIdName]
+    const algorithm = metadata?.[this.Defaults.Metadata.AlgorithmName]
     if (!keyId) {
       throw new InternalError('No sealed keyId associated with s3 object')
     }
     if (!algorithm) {
       throw new InternalError('No sealed algorithm associated with s3 object')
     }
-    const keyType =
-      algorithm === this.Defaults.SymmetricKeyEncryptionAlgorithm
-        ? KeyType.SymmetricKey
-        : KeyType.KeyPair
-
-    if (keyType === KeyType.KeyPair) {
+    if (algorithm !== this.Defaults.SymmetricKeyEncryptionAlgorithm) {
       throw new UnsupportedKeyTypeError(
-        `Key Type not supported for schedule sending drafts ${keyType}`,
+        `Key Type not supported for schedule sending drafts ${KeyType.KeyPair}`,
       )
     }
-    const symmetricKey = await this.deviceKeyWorker.getKeyData(keyId, keyType)
 
-    if (!symmetricKey) {
-      throw new KeyNotFoundError(`Could not find symmetric key ${keyId}`)
-    }
+    const wrappedKey = metadata?.[this.Defaults.Metadata.WrappedKeyName]
+    const perDraftKey = wrappedKey
+      ? await this.deviceKeyWorker.unsealSymmetricKeyData({
+          keyId,
+          encrypted: wrappedKey,
+        })
+      : await this.upgradeLegacyDraftToPerDraftKey({
+          id,
+          emailAddressId,
+          emailAliasId,
+          key,
+          keyId,
+        })
 
     const result = await this.appSync.scheduleSendDraftMessage({
       draftMessageKey: key,
       emailAddressId,
       emailMaskId: emailAliasId,
       sendAtEpochMs: sendAt.getTime(),
-      symmetricKey: Base64.encode(symmetricKey),
+      symmetricKey: Base64.encode(perDraftKey),
     })
     return ScheduledDraftMessageTransformer.toEntity(result)
+  }
+
+  /**
+   * Upgrades a draft that was sealed directly with the device key to be
+   * sealed with its own per-draft key instead, and returns that new key.
+   *
+   * The draft is downloaded, unsealed with the device key, resealed under a
+   * new per-draft key, and re-uploaded with the wrapped key in its metadata.
+   */
+  private async upgradeLegacyDraftToPerDraftKey({
+    id,
+    emailAddressId,
+    emailAliasId,
+    key,
+    keyId,
+  }: {
+    id: string
+    emailAddressId: string
+    emailAliasId?: string
+    key: string
+    keyId: string
+  }): Promise<ArrayBuffer> {
+    const result = await this.s3Client.download({
+      bucket: this.emailServiceConfig.bucket,
+      region: this.emailServiceConfig.region,
+      key,
+    })
+    const unsealedData = await this.deviceKeyWorker.unsealString({
+      keyType: KeyType.SymmetricKey,
+      keyId,
+      encrypted: result.body,
+    })
+    const upgraded = await this.sealAndUploadDraft({
+      rfc822Data: BufferUtil.fromString(unsealedData),
+      senderEmailAddressId: emailAddressId,
+      id,
+      emailAliasId,
+    })
+    return upgraded.perDraftKey
   }
 
   async cancelScheduledDraftMessage({

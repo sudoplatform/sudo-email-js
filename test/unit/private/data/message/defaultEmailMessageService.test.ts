@@ -1908,6 +1908,26 @@ describe('DefaultEmailMessageService Test Suite', () => {
   })
 
   describe('saveDraft', () => {
+    let mockPerDraftKey: ArrayBuffer
+    const mockWrappedKey = 'wrappedPerDraftKeyCipherText'
+    const mockSealedBody = stringToArrayBuffer('sealedBody')
+
+    beforeEach(() => {
+      mockPerDraftKey = stringToArrayBuffer(v4())
+      when(mockDeviceKeyWorker.generateRandomData(anything())).thenResolve(
+        mockPerDraftKey,
+      )
+      when(mockDeviceKeyWorker.sealString(anything())).thenResolve(
+        mockWrappedKey,
+      )
+      when(mockDeviceKeyWorker.encryptWithSymmetricKey(anything())).thenCall(
+        async () => mockSealedBody,
+      )
+      when(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).thenResolve(
+        mockPerDraftKey,
+      )
+    })
+
     it('throws error if symmetric key does not exist', async () => {
       when(mockS3Client.upload(anything())).thenResolve({
         key: '',
@@ -1940,7 +1960,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(new InternalError('Unable to find identity id'))
     })
 
-    it('calls the deviceKeyWorker to seal the input rfc with current key', async () => {
+    it('generates a new per-draft key and wraps it under the current device key', async () => {
       when(mockS3Client.upload(anything())).thenResolve({
         key: '',
         lastModified: new Date(),
@@ -1951,12 +1971,41 @@ describe('DefaultEmailMessageService Test Suite', () => {
         rfc822Data,
         senderEmailAddressId,
       })
+
+      verify(mockDeviceKeyWorker.generateRandomData(anything())).once()
+      const [randomDataArgs] = capture(
+        mockDeviceKeyWorker.generateRandomData,
+      ).first()
+      expect(randomDataArgs).toBe(32)
+
       verify(mockDeviceKeyWorker.sealString(anything())).once()
-      const [args] = capture(mockDeviceKeyWorker.sealString).first()
-      expect(args).toStrictEqual<typeof args>({
-        payload: rfc822Data,
+      const [sealArgs] = capture(mockDeviceKeyWorker.sealString).first()
+      expect(sealArgs).toStrictEqual<typeof sealArgs>({
+        payload: mockPerDraftKey,
         keyType: KeyType.SymmetricKey,
         keyId: 'symmetricKeyId',
+      })
+    })
+
+    it('seals the rfc822 data with the new per-draft key, not the device key', async () => {
+      when(mockS3Client.upload(anything())).thenResolve({
+        key: '',
+        lastModified: new Date(),
+      })
+      const rfc822Data = stringToArrayBuffer(v4())
+      const senderEmailAddressId = v4()
+      await instanceUnderTest.saveDraft({
+        rfc822Data,
+        senderEmailAddressId,
+      })
+
+      verify(mockDeviceKeyWorker.encryptWithSymmetricKey(anything())).once()
+      const [encryptArgs] = capture(
+        mockDeviceKeyWorker.encryptWithSymmetricKey,
+      ).first()
+      expect(encryptArgs).toStrictEqual<typeof encryptArgs>({
+        key: mockPerDraftKey,
+        data: rfc822Data,
       })
     })
 
@@ -1973,7 +2022,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       })
       verify(mockS3Client.upload(anything())).once()
       const [uploadArgs] = capture(mockS3Client.upload).first()
-      expect(uploadArgs.body).toStrictEqual('')
+      expect(uploadArgs.body).toStrictEqual(Base64.encode(mockSealedBody))
     })
 
     it('calls s3 upload with correct parameters', async () => {
@@ -1989,7 +2038,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       })
       verify(mockS3Client.upload(anything())).once()
       const [uploadArgs] = capture(mockS3Client.upload).first()
-      expect(uploadArgs.body).toStrictEqual('')
+      expect(uploadArgs.body).toStrictEqual(Base64.encode(mockSealedBody))
       expect(uploadArgs.key).toContain(senderEmailAddressId)
       expect(uploadArgs.key).toContain(`draft/${result.id}`)
       expect(uploadArgs.bucket).toStrictEqual(identityServiceConfig.bucket)
@@ -1998,6 +2047,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
         [instanceUnderTest['Defaults'].Metadata.KeyIdName]: mockSymmetricKeyId,
         [instanceUnderTest['Defaults'].Metadata.AlgorithmName]:
           instanceUnderTest['Defaults'].SymmetricKeyEncryptionAlgorithm,
+        [instanceUnderTest['Defaults'].Metadata.WrappedKeyName]: mockWrappedKey,
       })
     })
 
@@ -2016,7 +2066,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       })
       verify(mockS3Client.upload(anything())).once()
       const [uploadArgs] = capture(mockS3Client.upload).first()
-      expect(uploadArgs.body).toStrictEqual('')
+      expect(uploadArgs.body).toStrictEqual(Base64.encode(mockSealedBody))
       expect(uploadArgs.key).toContain(senderEmailAddressId)
       expect(uploadArgs.key).toContain(
         `draft/mask/${emailAliasId}/${result.id}`,
@@ -2027,6 +2077,81 @@ describe('DefaultEmailMessageService Test Suite', () => {
         [instanceUnderTest['Defaults'].Metadata.KeyIdName]: mockSymmetricKeyId,
         [instanceUnderTest['Defaults'].Metadata.AlgorithmName]:
           instanceUnderTest['Defaults'].SymmetricKeyEncryptionAlgorithm,
+        [instanceUnderTest['Defaults'].Metadata.WrappedKeyName]: mockWrappedKey,
+      })
+    })
+
+    describe('updating an existing draft sealed with a per-draft key', () => {
+      const existingMetadata = {
+        'key-id': 'existingKeyId',
+        algorithm: 'AES/CBC/PKCS7Padding',
+        'wrapped-key': 'existingWrappedKeyCipherText',
+      }
+
+      it('reuses the existing per-draft key instead of generating a new one', async () => {
+        when(mockS3Client.upload(anything())).thenResolve({
+          key: '',
+          lastModified: new Date(),
+        })
+        const rfc822Data = stringToArrayBuffer(v4())
+        const senderEmailAddressId = v4()
+        const id = v4()
+        await instanceUnderTest.saveDraft({
+          rfc822Data,
+          senderEmailAddressId,
+          id,
+          existingMetadata,
+        })
+
+        verify(mockDeviceKeyWorker.generateRandomData(anything())).never()
+        verify(mockDeviceKeyWorker.sealString(anything())).never()
+        verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).once()
+        const [unsealArgs] = capture(
+          mockDeviceKeyWorker.unsealSymmetricKeyData,
+        ).first()
+        expect(unsealArgs).toStrictEqual<typeof unsealArgs>({
+          keyId: existingMetadata['key-id'],
+          encrypted: existingMetadata['wrapped-key'],
+        })
+
+        verify(mockDeviceKeyWorker.encryptWithSymmetricKey(anything())).once()
+        const [encryptArgs] = capture(
+          mockDeviceKeyWorker.encryptWithSymmetricKey,
+        ).first()
+        expect(encryptArgs.key).toStrictEqual(mockPerDraftKey)
+
+        const [uploadArgs] = capture(mockS3Client.upload).first()
+        expect(uploadArgs.metadata).toStrictEqual(existingMetadata)
+      })
+
+      it('upgrades a legacy draft (no wrapped-key) to a new per-draft key', async () => {
+        when(mockS3Client.upload(anything())).thenResolve({
+          key: '',
+          lastModified: new Date(),
+        })
+        const rfc822Data = stringToArrayBuffer(v4())
+        const senderEmailAddressId = v4()
+        const id = v4()
+        await instanceUnderTest.saveDraft({
+          rfc822Data,
+          senderEmailAddressId,
+          id,
+          existingMetadata: {
+            'key-id': 'legacyKeyId',
+            algorithm: 'AES/CBC/PKCS7Padding',
+          },
+        })
+
+        verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).never()
+        verify(mockDeviceKeyWorker.generateRandomData(anything())).once()
+        verify(mockDeviceKeyWorker.sealString(anything())).once()
+
+        const [uploadArgs] = capture(mockS3Client.upload).first()
+        expect(uploadArgs.metadata).toStrictEqual({
+          'key-id': mockSymmetricKeyId,
+          algorithm: 'AES/CBC/PKCS7Padding',
+          'wrapped-key': mockWrappedKey,
+        })
       })
     })
   })
@@ -2065,6 +2190,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
         updatedAt:
           DraftEmailMessageDataFactory.s3ClientDownloadOutput.lastModified,
         rfc822Data: BufferUtil.fromString(unsealedDraft),
+        metadata: DraftEmailMessageDataFactory.s3ClientDownloadOutput.metadata,
       })
 
       verify(mockS3Client.download(anything())).once()
@@ -2105,6 +2231,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
           DraftEmailMessageDataFactory.s3ClientDownloadOutput.lastModified,
         rfc822Data: BufferUtil.fromString(unsealedDraft),
         emailAliasId,
+        metadata: DraftEmailMessageDataFactory.s3ClientDownloadOutput.metadata,
       })
 
       verify(mockS3Client.download(anything())).once()
@@ -2159,10 +2286,28 @@ describe('DefaultEmailMessageService Test Suite', () => {
       verify(mockEmailCryptoService.decrypt(anything())).never()
     })
 
+    it('throws error if no metadata at all', async () => {
+      when(mockS3Client.download(anything())).thenResolve({
+        lastModified: new Date(),
+        body: DraftEmailMessageDataFactory.s3ClientDownloadOutput.body,
+      })
+      await expect(
+        instanceUnderTest.getDraft(DraftEmailMessageDataFactory.getDraftInput),
+      ).rejects.toThrow(
+        new InternalError('No metadata associated with s3 object'),
+      )
+
+      verify(mockS3Client.download(anything())).once()
+      verify(mockDeviceKeyWorker.unsealString(anything())).never()
+      expect(parseInternetMessageDataSpy).toHaveBeenCalledTimes(0)
+      verify(mockEmailCryptoService.decrypt(anything())).never()
+    })
+
     it('throws error if no s3 keyId in metadata', async () => {
       when(mockS3Client.download(anything())).thenResolve({
         lastModified: new Date(),
         body: DraftEmailMessageDataFactory.s3ClientDownloadOutput.body,
+        metadata: {},
       })
       await expect(
         instanceUnderTest.getDraft(DraftEmailMessageDataFactory.getDraftInput),
@@ -2226,6 +2371,8 @@ describe('DefaultEmailMessageService Test Suite', () => {
           updatedAt:
             DraftEmailMessageDataFactory.s3ClientDownloadOutput.lastModified,
           rfc822Data: BufferUtil.fromString(unsealedDraft),
+          metadata:
+            DraftEmailMessageDataFactory.s3ClientDownloadOutput.metadata,
         })
 
         verify(mockS3Client.download(anything())).once()
@@ -2299,6 +2446,61 @@ describe('DefaultEmailMessageService Test Suite', () => {
         verify(mockDeviceKeyWorker.unsealString(anything())).once()
         expect(parseInternetMessageDataSpy).toHaveBeenCalledTimes(1)
         verify(mockEmailCryptoService.decrypt(anything())).never()
+      })
+    })
+
+    describe('draft sealed with a per-draft key', () => {
+      const perDraftKeyDownloadOutput = {
+        lastModified: new Date(),
+        body: Base64.encode(stringToArrayBuffer('sealedBodyCipherText')),
+        metadata: {
+          'key-id': 'deviceKeyId',
+          algorithm: 'AES/CBC/PKCS7Padding',
+          'wrapped-key': 'wrappedPerDraftKeyCipherText',
+        },
+      }
+      let mockPerDraftKey: ArrayBuffer
+
+      beforeEach(() => {
+        mockPerDraftKey = stringToArrayBuffer(v4())
+        when(mockS3Client.download(anything())).thenResolve(
+          perDraftKeyDownloadOutput,
+        )
+        when(
+          mockDeviceKeyWorker.unsealSymmetricKeyData(anything()),
+        ).thenResolve(mockPerDraftKey)
+        when(mockDeviceKeyWorker.decryptWithSymmetricKey(anything())).thenCall(
+          async () => stringToArrayBuffer('unsealedDraft'),
+        )
+      })
+
+      it('unwraps the per-draft key and decrypts the body with it, not unsealString', async () => {
+        const result = await instanceUnderTest.getDraft(
+          DraftEmailMessageDataFactory.getDraftInput,
+        )
+
+        verify(mockDeviceKeyWorker.unsealString(anything())).never()
+        verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).once()
+        const [unsealArgs] = capture(
+          mockDeviceKeyWorker.unsealSymmetricKeyData,
+        ).first()
+        expect(unsealArgs).toStrictEqual<typeof unsealArgs>({
+          keyId: perDraftKeyDownloadOutput.metadata['key-id'],
+          encrypted: perDraftKeyDownloadOutput.metadata['wrapped-key'],
+        })
+
+        verify(mockDeviceKeyWorker.decryptWithSymmetricKey(anything())).once()
+        const [decryptArgs] = capture(
+          mockDeviceKeyWorker.decryptWithSymmetricKey,
+        ).first()
+        expect(decryptArgs.key).toStrictEqual(mockPerDraftKey)
+
+        expect(result?.rfc822Data).toStrictEqual(
+          stringToArrayBuffer('unsealedDraft'),
+        )
+        expect(result?.metadata).toStrictEqual(
+          perDraftKeyDownloadOutput.metadata,
+        )
       })
     })
   })
@@ -2625,17 +2827,23 @@ describe('DefaultEmailMessageService Test Suite', () => {
 
   describe('scheduleSendDraftMessage', () => {
     let sendAt: Date
-    let mockSymmetricKey: ArrayBuffer
+    let mockPerDraftKey: ArrayBuffer
+    const mockWrappedKeyMetadata = {
+      'key-id': 'testKeyId',
+      algorithm: 'AES/CBC/PKCS7Padding',
+      'wrapped-key': 'wrappedKeyCipherText',
+    }
 
     beforeEach(() => {
       sendAt = DateTime.now().plus({ day: 1 }).toJSDate()
-      mockSymmetricKey = stringToArrayBuffer(v4())
+      mockPerDraftKey = stringToArrayBuffer(v4())
 
-      when(mockS3Client.getHeadObjectData(anything())).thenResolve(
-        DraftEmailMessageDataFactory.s3ClientDownloadOutput,
-      )
-      when(mockDeviceKeyWorker.getKeyData(anything(), anything())).thenResolve(
-        mockSymmetricKey,
+      when(mockS3Client.getHeadObjectData(anything())).thenResolve({
+        ...DraftEmailMessageDataFactory.s3ClientDownloadOutput,
+        metadata: mockWrappedKeyMetadata,
+      })
+      when(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).thenResolve(
+        mockPerDraftKey,
       )
       when(mockAppSync.scheduleSendDraftMessage(anything())).thenResolve(
         GraphQLDataFactory.scheduledDraftMessage,
@@ -2655,7 +2863,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(MessageNotFoundError)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).never()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).never()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).never()
     })
 
@@ -2677,7 +2885,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(MessageNotFoundError)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).never()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).never()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).never()
     })
 
@@ -2698,7 +2906,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(S3GetHeadObjectDataError)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).never()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).never()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).never()
     })
 
@@ -2720,7 +2928,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(InternalError)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).never()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).never()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).never()
     })
 
@@ -2742,7 +2950,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(InternalError)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).never()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).never()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).never()
     })
 
@@ -2765,13 +2973,13 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(UnsupportedKeyTypeError)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).never()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).never()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).never()
     })
 
-    it('throws KeyNotFoundError if symmetric key not found', async () => {
-      when(mockDeviceKeyWorker.getKeyData(anything(), anything())).thenResolve(
-        undefined,
+    it('throws KeyNotFoundError if per-draft key cannot be unwrapped', async () => {
+      when(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).thenReject(
+        new KeyNotFoundError('testKeyId'),
       )
 
       await expect(
@@ -2784,7 +2992,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       ).rejects.toThrow(KeyNotFoundError)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).once()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).once()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).never()
     })
 
@@ -2799,8 +3007,25 @@ describe('DefaultEmailMessageService Test Suite', () => {
       expect(result).toStrictEqual(EntityDataFactory.scheduledDraftMessage)
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).once()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).once()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).once()
+    })
+
+    it('unwraps the per-draft key using the keyId and wrapped-key from s3 metadata', async () => {
+      const { id, emailAddressId } = EntityDataFactory.scheduledDraftMessage
+      await instanceUnderTest.scheduleSendDraftMessage({
+        id,
+        emailAddressId,
+        sendAt,
+      })
+
+      const [unsealArgs] = capture(
+        mockDeviceKeyWorker.unsealSymmetricKeyData,
+      ).first()
+      expect(unsealArgs).toStrictEqual<typeof unsealArgs>({
+        keyId: mockWrappedKeyMetadata['key-id'],
+        encrypted: mockWrappedKeyMetadata['wrapped-key'],
+      })
     })
 
     it('passes correct arguments to appSync', async () => {
@@ -2812,7 +3037,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
       })
 
       verify(mockS3Client.getHeadObjectData(anything())).once()
-      verify(mockDeviceKeyWorker.getKeyData(anything(), anything())).once()
+      verify(mockDeviceKeyWorker.unsealSymmetricKeyData(anything())).once()
       verify(mockAppSync.scheduleSendDraftMessage(anything())).once()
       const [scheduleArgs] = capture(
         mockAppSync.scheduleSendDraftMessage,
@@ -2822,7 +3047,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
         emailAddressId,
         emailMaskId: undefined,
         sendAtEpochMs: sendAt.getTime(),
-        symmetricKey: Base64.encode(mockSymmetricKey),
+        symmetricKey: Base64.encode(mockPerDraftKey),
       })
     })
 
@@ -2853,7 +3078,7 @@ describe('DefaultEmailMessageService Test Suite', () => {
         emailAddressId,
         emailMaskId: emailAliasId,
         sendAtEpochMs: sendAt.getTime(),
-        symmetricKey: Base64.encode(mockSymmetricKey),
+        symmetricKey: Base64.encode(mockPerDraftKey),
       })
     })
 
@@ -2877,6 +3102,93 @@ describe('DefaultEmailMessageService Test Suite', () => {
       expect(s3Args.key).toBe(
         `identityId/email/${emailAddressId}/draft/mask/${emailAliasId}/${id}`,
       )
+    })
+
+    describe('legacy drafts (no wrapped-key metadata)', () => {
+      let mockNewPerDraftKey: ArrayBuffer
+
+      beforeEach(() => {
+        mockNewPerDraftKey = stringToArrayBuffer(v4())
+        when(mockS3Client.getHeadObjectData(anything())).thenResolve(
+          DraftEmailMessageDataFactory.s3ClientDownloadOutput,
+        )
+        when(mockS3Client.download(anything())).thenResolve(
+          DraftEmailMessageDataFactory.s3ClientDownloadOutput,
+        )
+        when(mockDeviceKeyWorker.unsealString(anything())).thenResolve(
+          'legacyUnsealedRfc822Data',
+        )
+        when(mockDeviceKeyWorker.getCurrentSymmetricKeyId()).thenResolve(
+          mockSymmetricKeyId,
+        )
+        when(mockDeviceKeyWorker.encryptWithSymmetricKey(anything())).thenCall(
+          async () => stringToArrayBuffer('sealedBody'),
+        )
+        when(mockDeviceKeyWorker.generateRandomData(anything())).thenResolve(
+          mockNewPerDraftKey,
+        )
+        when(mockDeviceKeyWorker.sealString(anything())).thenResolve(
+          'wrappedKeyCipherText',
+        )
+        when(mockS3Client.upload(anything())).thenResolve({
+          key: '',
+          lastModified: new Date(),
+        })
+      })
+
+      it('downloads and unseals the draft with the device key', async () => {
+        const { id, emailAddressId } = EntityDataFactory.scheduledDraftMessage
+        await instanceUnderTest.scheduleSendDraftMessage({
+          id,
+          emailAddressId,
+          sendAt,
+        })
+
+        verify(mockS3Client.download(anything())).once()
+        verify(mockDeviceKeyWorker.unsealString(anything())).once()
+        const [unsealArgs] = capture(mockDeviceKeyWorker.unsealString).first()
+        expect(unsealArgs).toStrictEqual<typeof unsealArgs>({
+          keyType: KeyType.SymmetricKey,
+          keyId: DraftEmailMessageDataFactory.s3ClientDownloadOutput.metadata?.[
+            'key-id'
+          ] as string,
+          encrypted: DraftEmailMessageDataFactory.s3ClientDownloadOutput.body,
+        })
+      })
+
+      it('re-uploads the draft sealed under a new per-draft key', async () => {
+        const { id, emailAddressId } = EntityDataFactory.scheduledDraftMessage
+        await instanceUnderTest.scheduleSendDraftMessage({
+          id,
+          emailAddressId,
+          sendAt,
+        })
+
+        verify(mockS3Client.upload(anything())).once()
+        const [uploadArgs] = capture(mockS3Client.upload).first()
+        expect(uploadArgs.metadata).toStrictEqual({
+          'key-id': mockSymmetricKeyId,
+          algorithm: 'AES/CBC/PKCS7Padding',
+          'wrapped-key': 'wrappedKeyCipherText',
+        })
+      })
+
+      it('schedules the send with the new per-draft key, not the device key', async () => {
+        const { id, emailAddressId } = EntityDataFactory.scheduledDraftMessage
+        await instanceUnderTest.scheduleSendDraftMessage({
+          id,
+          emailAddressId,
+          sendAt,
+        })
+
+        verify(mockAppSync.scheduleSendDraftMessage(anything())).once()
+        const [scheduleArgs] = capture(
+          mockAppSync.scheduleSendDraftMessage,
+        ).first()
+        expect(scheduleArgs.symmetricKey).toStrictEqual(
+          Base64.encode(mockNewPerDraftKey),
+        )
+      })
     })
   })
 

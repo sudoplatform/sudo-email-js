@@ -62,8 +62,16 @@ describe('ListDraftEmailMessagesForEmailAddressIdUseCase Test Suite', () => {
       limit: 10,
       nextToken: undefined,
     })
-    expect(getDraft1).toStrictEqual({ id: id1, emailAddressId })
-    expect(getDraft2).toStrictEqual({ id: id2, emailAddressId })
+    expect(getDraft1).toStrictEqual({
+      id: id1,
+      emailAddressId,
+      emailAliasId: undefined,
+    })
+    expect(getDraft2).toStrictEqual({
+      id: id2,
+      emailAddressId,
+      emailAliasId: undefined,
+    })
   })
 
   it('returns results', async () => {
@@ -81,9 +89,17 @@ describe('ListDraftEmailMessagesForEmailAddressIdUseCase Test Suite', () => {
       size: 1,
       updatedAt: new Date(),
       rfc822Data,
+      metadata: {},
     }
     const result = [
-      { id, emailAddressId, size: 1, updatedAt: new Date(), rfc822Data },
+      {
+        id,
+        emailAddressId,
+        size: 1,
+        updatedAt: new Date(),
+        rfc822Data,
+        metadata: {},
+      },
     ]
     when(
       mockEmailMessageService.listDraftsMetadataForEmailAddressId(anything()),
@@ -153,6 +169,7 @@ describe('ListDraftEmailMessagesForEmailAddressIdUseCase Test Suite', () => {
       emailAddressId,
       updatedAt: new Date(),
       rfc822Data,
+      metadata: {},
     }
     when(
       mockEmailMessageService.listDraftsMetadataForEmailAddressId(anything()),

@@ -216,6 +216,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
       subject: emojiSubject,
       to: [{ emailAddress: toAddress }],
       from: [{ emailAddress: emailAddress1.emailAddress }],
+      replyTo: [{ emailAddress: emailAddress1.emailAddress }],
     })
 
     const sentEmailMessageWithBody =
@@ -260,6 +261,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
       hasAttachments: false,
       date: expect.any(Date),
       from: [{ emailAddress: emailAddress1.emailAddress }],
+      replyTo: [{ emailAddress: emailAddress1.emailAddress }],
       to: [{ emailAddress: successSimulatorAddress }],
       subject: draft.subject,
     })
@@ -306,6 +308,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
       hasAttachments: true,
       date: expect.any(Date),
       from: [{ emailAddress: emailAddress1.emailAddress }],
+      replyTo: [{ emailAddress: emailAddress1.emailAddress }],
       to: [{ emailAddress: successSimulatorAddress }],
       subject: draftWithAttachments.subject,
     })
@@ -364,6 +367,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
     expect(sent).toMatchObject({
       ..._.omit(ccDraft, 'body', 'attachments'),
+      replyTo: [{ emailAddress: emailAddress1.emailAddress }],
       id: sentId,
       date: expect.any(Date),
     })
@@ -434,6 +438,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
     expect(sent).toMatchObject({
       ..._.omit(bccDraft, 'body', 'attachments'),
+      replyTo: [{ emailAddress: emailAddress1.emailAddress }],
       id: sentId,
     })
 
@@ -510,6 +515,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
     expect(sent).toMatchObject({
       ..._.omit(draft, 'body', 'attachments'),
+      replyTo: [{ emailAddress: emailAddress1.emailAddress }],
       to: [
         {
           emailAddress: successSimulatorAddress,
@@ -558,6 +564,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
     expect(sent).toMatchObject({
       ..._.omit(draft, 'body', 'attachments'),
+      replyTo: [{ emailAddress: emailAddress1.emailAddress }],
       id: sentId,
       to: [...(draft.to ?? []), ...(encryptedDraft.to ?? [])],
       hasAttachments: false,
@@ -770,6 +777,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
       expect(sent).toMatchObject({
         ..._.omit(encryptedDraft, 'body', 'attachments'),
+        replyTo: [{ emailAddress: emailAddress1.emailAddress }],
         id: sentId,
         hasAttachments: false,
         encryptionStatus: sendEncryptedEmailEnabled
@@ -813,6 +821,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
       expect(sent).toMatchObject({
         ..._.omit(replyDraft, 'body', 'attachments'),
+        replyTo: [{ emailAddress: emailAddress2.emailAddress }],
         id: sentId,
         hasAttachments: false,
         encryptionStatus: sendEncryptedEmailEnabled
@@ -852,6 +861,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
       expect(sent).toMatchObject({
         ..._.omit(encryptedDraftWithAttachments, 'body', 'attachments'),
+        replyTo: [{ emailAddress: emailAddress1.emailAddress }],
         id: sentId,
         hasAttachments: true,
         date: expect.any(Date),
@@ -939,6 +949,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
       expect(sent).toMatchObject({
         ..._.omit(ccDraft, 'body', 'attachments'),
+        replyTo: [{ emailAddress: emailAddress1.emailAddress }],
         id: sentId,
         hasAttachments: false,
         encryptionStatus: sendEncryptedEmailEnabled
@@ -982,6 +993,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
       expect(sent).toMatchObject({
         ..._.omit(ccDraft, 'body', 'attachments'),
+        replyTo: [{ emailAddress: emailAddress1.emailAddress }],
         id: sentId,
         hasAttachments: false,
         encryptionStatus: sendEncryptedEmailEnabled
@@ -1025,6 +1037,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
       expect(sent).toMatchObject({
         ..._.omit(bccDraft, 'body', 'attachments'),
+        replyTo: [{ emailAddress: emailAddress1.emailAddress }],
         id: sentId,
         hasAttachments: false,
         encryptionStatus: sendEncryptedEmailEnabled
@@ -1072,6 +1085,7 @@ describe('SudoEmailClient SendEmailMessage Test Suite', () => {
 
       expect(sent).toMatchObject({
         ..._.omit(commaDisplayNameDraft, 'body', 'attachments'),
+        replyTo: [{ emailAddress: emailAddress1.emailAddress }],
         id: sentId,
         hasAttachments: false,
         date: expect.any(Date),

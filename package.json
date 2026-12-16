@@ -80,8 +80,8 @@
   },
   "resolutions": {
     "graphql": "^16.14.2",
-    "fast-xml-parser": "5.7.0",
-    "semver": "^7.5.2",
+    "fast-xml-parser": "5.12.1",
+    "semver": "^7.8.6",
     "uuid": "^14.0.0",
     "brace-expansion@^1.1.7": "^1.1.21",
     "brace-expansion@^5.0.8": "^5.0.12",
@@ -91,7 +91,8 @@
     "@graphql-tools/utils": "^12.0.2",
     "shell-quote": "^1.11.0",
     "source-map-js": "^1.2.2",
-    "markdown-it": "^14.3.2"
+    "markdown-it": "^14.3.2",
+    "cross-spawn": "^7.1.1"
   },
   "resolutionsComments": {
     "graphql": "Setting to ^16.14.2 to bump up version used by aws-amplify and it's dependencies"
@@ -154,9 +155,14 @@
   "packageManager": "yarn@4.12.0+sha512.f45ab632439a67f8bc759bf32ead036a1f413287b9042726b7cc4818b7b49e14e9423ba49b18f9e06ea4941c1ad062385b1d8760a8d5091a1a31e5f6219afca8",
   "auditSuppressions": {
     "1120607": {
-      "until": 1796944836,
-      "untilISO": "2026-12-10T23:20:36Z",
+      "until": 1799623236,
+      "untilISO": "2027-01-10T23:20:36Z",
       "reason": "js-cookie 2.2.1 pinned by amazon-cognito-auth-js (unmaintained) — fix requires major version 3.x which is incompatible"
+    },
+    "1251030": {
+      "until": 1799802571,
+      "untilISO": "2027-01-13T01:09:31Z",
+      "reason": "ws 8.23.0 too young. Brought in by peer dependencies. Only accessed via test code and codegen."
     }
   }
 }

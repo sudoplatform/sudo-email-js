@@ -61,6 +61,7 @@ export class ListDraftEmailMessagesForEmailAddressIdUseCase {
         const draft = await this.emailMessageService.getDraft({
           id: m.id,
           emailAddressId,
+          emailAliasId: m.emailAliasId,
         })
         return draft
       }),
